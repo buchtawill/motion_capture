@@ -135,6 +135,12 @@ int main(int argc, char *argv[]) {
         .implicit_value(true)
         .help("external hardware trigger: sensor emits one frame per FSIN pulse "
               "(skips --fps/--vblank; 'incoming fps' then = trigger rate)");
+    program.add_argument("--exposure")
+        .default_value(-1)
+        .scan<'i', int>()
+        .help("fixed sensor exposure in lines (clamped to range); unset = leave "
+              "as-is + report it. In --trigger mode this directly bounds the max "
+              "frame rate (shorter = faster). Ignored/overridden by --ae.");
     program.add_argument("--skip-setup")
         .default_value(false)
         .implicit_value(true)
@@ -213,6 +219,7 @@ int main(int argc, char *argv[]) {
     const std::string fps_arg = program.get<std::string>("--fps");
     const std::string vblank_arg = program.get<std::string>("--vblank");
     const bool trigger = program.get<bool>("--trigger");
+    const int exposure_arg = program.get<int>("--exposure");
     const bool skip_setup = program.get<bool>("--skip-setup");
     const bool enable_ae = program.get<bool>("--ae");
     const double ae_target = program.get<double>("--ae-target");
@@ -283,9 +290,16 @@ int main(int argc, char *argv[]) {
                                         mbus_code, width, height);
 
         if (trigger) {
-            // External trigger: the pulse interval sets the frame rate, so the
-            // free-run fps/vblank programming is skipped. Enable before STREAMON.
+            // External trigger: the FSIN pulse interval sets the frame rate, so
+            // the --fps rate programming is skipped. VBLANK is STILL applied --
+            // in trigger mode it is the *exposure-ceiling* knob (the driver
+            // clamps exposure to VTS = height + vblank). Leaving vblank at the
+            // driver default (large VTS, ceiling ~1810) lets AE drive exposure
+            // past what a trigger period can integrate, so frames go black and
+            // AE runs away to max exp+gain (stuck dark until the FPGA is
+            // reloaded). --vblank min bounds the ceiling to a safe range.
             apply_trigger_mode(sensor_path, true);
+            apply_vblank(sensor_path, vblank_arg);
         } else if (fps_arg != "max") {
             double target;
             try {
@@ -297,6 +311,11 @@ int main(int argc, char *argv[]) {
         } else {
             apply_vblank(sensor_path, vblank_arg);
         }
+
+        // Fixed exposure, or report-only. After the vblank/trigger setup so the
+        // exposure range is settled. Under --ae the loop owns exposure, so we
+        // only report (pass -1) instead of fighting it.
+        apply_exposure(sensor_path, enable_ae ? -1 : exposure_arg);
     }
 
     // --- DRM open + output + 1080p NV12 luma ring ---------------------------

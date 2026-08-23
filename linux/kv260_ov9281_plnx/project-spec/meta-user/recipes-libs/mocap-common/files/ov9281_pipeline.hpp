@@ -344,6 +344,56 @@ inline void apply_trigger_mode(const std::string &sensor_path, bool on) {
               << "\n";
 }
 
+// Set a fixed sensor exposure (V4L2_CID_EXPOSURE, in lines), clamped to the
+// queried range, and report the value actually applied. If value < 0, leaves the
+// exposure untouched and just reports the current value. Useful in trigger mode
+// (no AE loop): exposure directly bounds the achievable frame rate, since a
+// triggered frame takes exposure+readout to complete. Call before STREAMON,
+// AFTER any vblank/trigger setup (which sets the exposure range).
+inline void apply_exposure(const std::string &sensor_path, int value) {
+    int fd = open(sensor_path.c_str(), O_RDWR);
+    if (fd == -1)
+        fail("open " + sensor_path + " (exposure)");
+
+    v4l2_queryctrl q{};
+    q.id = V4L2_CID_EXPOSURE;
+    if (xioctl(fd, VIDIOC_QUERYCTRL, &q) == -1) {
+        close(fd);
+        fail("VIDIOC_QUERYCTRL EXPOSURE");
+    }
+
+    if (value < 0) {
+        // Report-only: read and print the current exposure so a stuck value from
+        // a previous run (e.g. an AE runaway) is always visible.
+        v4l2_control c{};
+        c.id = V4L2_CID_EXPOSURE;
+        int cur = (xioctl(fd, VIDIOC_G_CTRL, &c) == 0) ? c.value : -1;
+        close(fd);
+        std::cout << "Exposure (unchanged) = " << cur << " lines (min "
+                  << q.minimum << ", max " << q.maximum << ", default "
+                  << q.default_value << ")\n";
+        return;
+    }
+
+    int want = value;
+    if (want < q.minimum) want = q.minimum;
+    if (want > q.maximum) want = q.maximum;
+
+    v4l2_control c{};
+    c.id = V4L2_CID_EXPOSURE;
+    c.value = want;
+    if (xioctl(fd, VIDIOC_S_CTRL, &c) == -1) {
+        close(fd);
+        fail("VIDIOC_S_CTRL EXPOSURE");
+    }
+    close(fd);
+    std::cout << "Exposure set to " << want << " lines (min " << q.minimum
+              << ", max " << q.maximum << ", default " << q.default_value;
+    if (want != value)
+        std::cout << "; requested " << value << ", clamped";
+    std::cout << ")\n";
+}
+
 // --- capture modes / frame-rate targeting ---------------------------------
 
 // Resolutions the mainline ov9282.c actually supports (its supported_modes[]).
