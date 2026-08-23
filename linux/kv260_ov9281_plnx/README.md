@@ -155,6 +155,8 @@ Base-tree overrides only: sets bootargs for NFS root. Cannot reference PL labels
 | File | Description |
 |------|-------------|
 | `0001-xilinx-csi2rxss-add-Y8_1X8-mono-RAW8-mbus-code.patch` | Adds `MEDIA_BUS_FMT_Y8_1X8` to the CSI-2 RX driver's RAW8 LUT. Without this, the driver coerces mono Y8 to Bayer8 and `STREAMON` fails with `-EPIPE`. |
+| `0002-ov9282-add-external-trigger-mode.patch` | Adds runtime external hardware-trigger support to `ov9282.c` (ported from raspberrypi/linux PR #6954) as a private V4L2 control **`trigger_mode`** (boolean, default 0 = free-run). When set, `start_streaming()` programs the trigger block and leaves the sensor in standby so each FSIN pulse clocks out one frame; exposure stays software-set. No DT change — enabling trigger is pure I2C. Enable per-run with `mocap-hdmi-drm --trigger`. **Validated on hardware.** |
+| `0003-ov9282-enable-strobe-output.patch` | Enables the OV9281 **STROBE** exposure-indicator output (pad B6) by default, for gating a strobed IR illuminator. In `common_regs[]`: `0x3006` `0x04`→`0x0c` (bit3 STROBE pad = output; FSIN input unaffected) and adds `0x392f=0xc0` (bit7 `r_strobe_frm_pwen` = strobe engine enable). Output-select `0x3027` bit3 stays 0 (engine-driven); polarity (`0x392f` bit5) and width/shift (`0x3921`–`0x3928`) keep datasheet defaults. **Validated on hardware.** |
 | `user_2026-05-14-*.cfg` | Enables `VIDEO_OV9282`, `XILINX_VDMATEST`, `VIDEO_ADV_DEBUG` |
 | `user_2026-05-26-01-47-00.cfg` | Enables `OF_FPGA_REGION` (required for PL clock/device instantiation) |
 | `user_2026-05-26-01-29-00.cfg` | Enables `FPGA_BRIDGE`, `FPGA_REGION` |
@@ -290,7 +292,23 @@ with a list of what the connector supports.
 mocap-hdmi-drm --fps 90                  # ALWAYS pass an explicit --fps (see note)
 mocap-hdmi-drm --fps 60 --ae --isp       # AE with hardware ISP histogram
 mocap-hdmi-drm --fps 90 --connector DP-1 -b 6   # explicit connector, more buffers
+mocap-hdmi-drm --trigger                 # external hardware trigger (one frame per FSIN pulse)
 ```
+
+> **External trigger (`--trigger`).** Requires kernel patch `0002` (the sensor's
+> `trigger_mode` V4L2 control). The flag enables trigger mode before `STREAMON`
+> and skips the `--fps`/`--vblank` programming, since the FSIN pulse interval now
+> sets the frame rate — the `incoming fps` stat therefore reports the **trigger
+> rate**. FSIN must be wired on the IAS connector to a pulse source; the sensor
+> sits in standby and emits one frame per rising edge. The hang watchdog is
+> trigger-aware (it keeps only the PL-clock-dead check and ignores the legitimate
+> gaps between pulses). Exposure stays software-set (still clamped to VTS — raise
+> `--vblank` to grow the exposure ceiling if needed). **Validated on hardware.**
+>
+> The **STROBE** output (patch `0003`) is enabled unconditionally by the driver
+> (both free-run and trigger modes): pad B6 pulses in sync with the exposure
+> window, for gating a strobed IR illuminator. No app flag — it is on whenever the
+> sensor streams. **Validated on hardware.**
 
 > **Known limitation — you must pass `--fps`.** Running at the default
 > unconstrained rate (`--fps max`, i.e. minimum VBLANK — ~144 fps at 1280x720)
