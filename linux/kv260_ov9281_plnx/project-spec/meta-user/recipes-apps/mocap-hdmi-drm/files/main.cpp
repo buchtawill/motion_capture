@@ -234,6 +234,17 @@ int main(int argc, char *argv[]) {
     const unsigned blob_threshold = program.get<unsigned>("--threshold");
     const unsigned box_thickness = program.get<unsigned>("--box-thickness");
 
+    // Auto-exposure is unstable in external-trigger mode: in snapshot-per-pulse
+    // mode the exposure register no longer maps to integration time the way the
+    // free-run AE loop assumes, so the control loop winds exposure/gain to a rail
+    // (all the way to min ~= "off" or max), and the resulting malformed frames can
+    // wedge the capture pipeline. Refuse the combination until trigger-mode
+    // exposure is properly characterized; use a fixed exposure with --trigger.
+    if (trigger && enable_ae)
+        die("--ae cannot be combined with --trigger (auto-exposure is unstable "
+            "in external-trigger mode; run --trigger without --ae and set a "
+            "fixed exposure)");
+
     if (!mode_arg.empty()) {
         const SensorMode *m = find_mode(mode_arg);
         if (!m)
