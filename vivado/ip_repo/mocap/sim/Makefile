@@ -4,7 +4,9 @@
 # Usage:
 #   make sim         — clean + compile + run (FST waveform)
 #   make compile     — compile only
-#   make sim_fst     — run only (must compile first)
+#   make run TEST=x  — run one test only (must compile first; see make test-list)
+#   make sim_fst     — alias of run
+#   ./run_regression.sh — each test in its own xsim invocation
 #   make verify      — gen stimulus + golden models, run, cosim-compare
 #   make clean       — remove sim_out/
 #
@@ -68,9 +70,11 @@ ifeq ($(SRCS),)
 $(error Unknown TB '$(TB)'. Add a SRCS_$(TB) entry to the Makefile.)
 endif
 
-XVLOG_INC := $(addprefix -i ,$(INCDIRS))
+TEST ?= all
 
-.PHONY: all compile sim_fst sim stim verify clean cleanall
+XVLOG_INC := $(addprefix -i ,$(INCDIRS) $(SIM_DIR))
+
+.PHONY: all compile run sim_fst sim stim verify clean cleanall test-list
 
 all:
 	@echo "Usage: make sim   |   make verify"
@@ -88,8 +92,14 @@ compile: stim
 	bash -c ". $(VIVADO_SETTINGS) && cd $(OUT_DIR) && xvlog --sv $(XVLOG_INC) $(SRCS) --log xvlog.log"
 	bash -c ". $(VIVADO_SETTINGS) && cd $(OUT_DIR) && xelab $(TB) -snapshot $(SNAPSHOT) -debug all --log xelab.log"
 
-sim_fst:
-	bash -c ". $(VIVADO_SETTINGS) && cd $(OUT_DIR) && xsim $(SNAPSHOT) -tclbatch $(SIM_DIR)/wave_vcd.tcl --log xsim.log && vcd2fst -v ./waves.vcd -f ./$(TB).fst"
+# run: simulate only (no recompile). TEST=<name>|all (see `make test-list`).
+run:
+	bash -c ". $(VIVADO_SETTINGS) && cd $(OUT_DIR) && xsim $(SNAPSHOT) -testplusarg TEST=$(TEST) -tclbatch $(SIM_DIR)/wave_vcd.tcl --log xsim_$(TEST).log && vcd2fst -v ./waves.vcd -f ./$(TB)_$(TEST).fst"
+
+sim_fst: run
+
+test-list:
+	@echo "Valid TEST names: all regs datapath edge_frames pingpong ownership reset cycle_cnt fifo_ovfl ack_race"
 
 sim: clean compile sim_fst
 
