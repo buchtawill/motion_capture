@@ -1,5 +1,10 @@
 `timescale 1ns / 1ps
 
+//
+// Plain verilog wrapper for blob_detect_rle since vivado does not let you instantiate
+// system verilog files directly.
+//
+
 module blob_detect_rle_wrapper (
     input  wire         aclk,
     input  wire         aresetn,
