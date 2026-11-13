@@ -682,57 +682,104 @@ module mocap_top #(
     // =========================================================================
     // Ownership / publish FSM (race-free double buffer)
     // =========================================================================
+    // ACK / PUBLISH same-cycle case: FC_PUBLISH lasts exactly one cycle, so a
+    // RESULTS_ACK landing on that cycle must not suppress the publish. The ACK
+    // frees read_bank (SW's bank); the completing frame lives in write_bank.
+    // Whenever sw_owns_q=1, write_bank != read_bank: ownership is only granted
+    // by a publish, which sets read_bank=write_bank and flips write_bank, and the
+    // overrun path holds both. (After reset both are 0, but nothing is owned.)
+    // So publishing write_bank in the same cycle as the ACK is safe. The publish assignments below
+    // follow the ACK's clears and therefore override them (sw_owns/valid/irq=1).
+    logic        write_bank_d, read_bank_d, sw_owns_d, results_valid_d, frame_done_irq_d;
+    logic        overrun_sticky_d;
+    logic [31:0] frame_id_d, dropped_frames_d;
+    logic [7:0]  published_blob_count_d [0:1];
+    logic [31:0] published_pixel_sum_d  [0:1];
+
+    always_comb begin
+        write_bank_d            = write_bank_q;
+        read_bank_d             = read_bank_q;
+        sw_owns_d               = sw_owns_q;
+        results_valid_d         = results_valid_q;
+        frame_done_irq_d        = frame_done_irq_q;
+        frame_id_d              = frame_id_q;
+        dropped_frames_d        = dropped_frames_q;
+        overrun_sticky_d        = overrun_sticky_q;
+        published_blob_count_d[0] = published_blob_count_q[0];
+        published_blob_count_d[1] = published_blob_count_q[1];
+        published_pixel_sum_d[0]  = published_pixel_sum_q[0];
+        published_pixel_sum_d[1]  = published_pixel_sum_q[1];
+
+        if (rst_all) begin
+            write_bank_d            = 1'b0;
+            read_bank_d             = 1'b0;
+            sw_owns_d               = 1'b0;
+            results_valid_d         = 1'b0;
+            frame_done_irq_d        = 1'b0;
+            frame_id_d              = 32'h0;
+            dropped_frames_d        = 32'h0;
+            overrun_sticky_d        = 1'b0;
+            published_blob_count_d[0] = 8'h0;
+            published_blob_count_d[1] = 8'h0;
+            published_pixel_sum_d[0]  = 32'h0;
+            published_pixel_sum_d[1]  = 32'h0;
+        end else begin
+            if (ack_pulse) begin
+                // RESULTS_ACK: release the bank SW was holding
+                sw_owns_d        = 1'b0;
+                results_valid_d  = 1'b0;
+                frame_done_irq_d = 1'b0;
+            end
+            if (fc_state == FC_PUBLISH) begin
+                if (!(sw_owns_q && !ack_pulse)) begin
+                    // Free bank (or being freed this cycle): publish write_bank, flip
+                    published_blob_count_d[write_bank_q] = copy_count_q[7:0];
+                    published_pixel_sum_d[write_bank_q]  = fc_pixel_sum_q;
+                    read_bank_d       = write_bank_q;
+                    sw_owns_d         = 1'b1;
+                    frame_id_d        = frame_id_q + 32'h1;
+                    results_valid_d   = 1'b1;
+                    frame_done_irq_d  = 1'b1;
+                    write_bank_d      = ~write_bank_q;
+                end else begin
+                    // Overrun: SW still holds read_bank. Keep-latest: overwrite the
+                    // same write_bank next frame instead of flipping into read_bank.
+                    published_blob_count_d[write_bank_q] = copy_count_q[7:0];
+                    published_pixel_sum_d[write_bank_q]  = fc_pixel_sum_q;
+                    dropped_frames_d = dropped_frames_q + 32'h1;
+                    overrun_sticky_d = 1'b1;
+                end
+            end
+        end
+    end
+
     always_ff @(posedge aclk or negedge aresetn) begin
         if (!aresetn) begin
             write_bank_q            <= 1'b0;
-            read_bank_q              <= 1'b0;
-            sw_owns_q                <= 1'b0;
-            results_valid_q          <= 1'b0;
-            frame_done_irq_q         <= 1'b0;
-            frame_id_q               <= 32'h0;
-            dropped_frames_q         <= 32'h0;
-            overrun_sticky_q         <= 1'b0;
+            read_bank_q             <= 1'b0;
+            sw_owns_q               <= 1'b0;
+            results_valid_q         <= 1'b0;
+            frame_done_irq_q        <= 1'b0;
+            frame_id_q              <= 32'h0;
+            dropped_frames_q        <= 32'h0;
+            overrun_sticky_q        <= 1'b0;
             published_blob_count_q[0] <= 8'h0;
             published_blob_count_q[1] <= 8'h0;
             published_pixel_sum_q[0]  <= 32'h0;
             published_pixel_sum_q[1]  <= 32'h0;
-        end else if (rst_all) begin
-            write_bank_q            <= 1'b0;
-            read_bank_q              <= 1'b0;
-            sw_owns_q                <= 1'b0;
-            results_valid_q          <= 1'b0;
-            frame_done_irq_q         <= 1'b0;
-            frame_id_q               <= 32'h0;
-            dropped_frames_q         <= 32'h0;
-            overrun_sticky_q         <= 1'b0;
-            published_blob_count_q[0] <= 8'h0;
-            published_blob_count_q[1] <= 8'h0;
-            published_pixel_sum_q[0]  <= 32'h0;
-            published_pixel_sum_q[1]  <= 32'h0;
-        end else if (ack_pulse) begin
-            // RESULTS_ACK: release the bank SW was holding
-            sw_owns_q        <= 1'b0;
-            results_valid_q  <= 1'b0;
-            frame_done_irq_q <= 1'b0;
-        end else if (fc_state == FC_PUBLISH) begin
-            if (!sw_owns_q) begin
-                // Free bank: publish write_bank, flip to the other bank
-                published_blob_count_q[write_bank_q] <= copy_count_q[7:0];
-                published_pixel_sum_q[write_bank_q]  <= fc_pixel_sum_q;
-                read_bank_q       <= write_bank_q;
-                sw_owns_q         <= 1'b1;
-                frame_id_q        <= frame_id_q + 32'h1;
-                results_valid_q   <= 1'b1;
-                frame_done_irq_q  <= 1'b1;
-                write_bank_q      <= ~write_bank_q;
-            end else begin
-                // Overrun: SW still holds read_bank. Keep-latest: overwrite the
-                // same write_bank next frame instead of flipping into read_bank.
-                published_blob_count_q[write_bank_q] <= copy_count_q[7:0];
-                published_pixel_sum_q[write_bank_q]  <= fc_pixel_sum_q;
-                dropped_frames_q <= dropped_frames_q + 32'h1;
-                overrun_sticky_q <= 1'b1;
-            end
+        end else begin
+            write_bank_q            <= write_bank_d;
+            read_bank_q             <= read_bank_d;
+            sw_owns_q               <= sw_owns_d;
+            results_valid_q         <= results_valid_d;
+            frame_done_irq_q        <= frame_done_irq_d;
+            frame_id_q              <= frame_id_d;
+            dropped_frames_q        <= dropped_frames_d;
+            overrun_sticky_q        <= overrun_sticky_d;
+            published_blob_count_q[0] <= published_blob_count_d[0];
+            published_blob_count_q[1] <= published_blob_count_d[1];
+            published_pixel_sum_q[0]  <= published_pixel_sum_d[0];
+            published_pixel_sum_q[1]  <= published_pixel_sum_d[1];
         end
     end
 
