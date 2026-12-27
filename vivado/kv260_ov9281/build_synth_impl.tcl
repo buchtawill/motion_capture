@@ -4,7 +4,7 @@ set project_dir "kv260_ov9281_proj"
 set project_name "kv260_ov9281_proj"
 open_project "$project_dir/$project_name.xpr"
 
-set max_jobs 8
+set max_jobs 4
 
 # ---- Confirm the mocap_wrapper instance is sized 64/64 -------------------------
 puts "==== mocap_wrapper instance parameters ===="

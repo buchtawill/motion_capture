@@ -33,7 +33,12 @@ module row_merger #(
     output logic [6:0]  merge_b,
     input  logic        merge_ready,
 
-    output logic        overflow
+    output logic        overflow,
+
+    // No run in flight: waiting for input (or disabled) with nothing pending.
+    // The parent must not flatten blob_table until this is high and the run
+    // source is drained, or the frame's last runs are lost.
+    output logic        idle
 );
 
     localparam int BLOB_W = $clog2(MAX_BLOBS);
@@ -56,6 +61,10 @@ module row_merger #(
     // =========================================================================
     // FSM
     // =========================================================================
+    // RM_MERGE is entered FROM THE SCAN: every additional differently-labelled
+    // overlap is sent to blob_table as soon as it is found (scan pauses until
+    // merge_ready), so a run bridging N labels issues all N-1 merges. The old
+    // single pending-merge register lost all but the last one.
     typedef enum logic [2:0] {
         RM_IDLE     = 3'd0,
         RM_ACCEPT   = 3'd1,
@@ -105,13 +114,28 @@ module row_merger #(
     logic need_swap;
     assign need_swap = in_valid && (in_row != last_seen_row) && (curr_count != '0);
 
+    // RM_SCAN_CMP sees a second (or later) differently-labelled overlap
+    wire scan_hit   = ps_valid_q && !(ps_xs_q > cur_xe + 16'd1) &&
+                      (ps_xe_q + 16'd1 >= cur_xs) && (ps_xs_q <= cur_xe + 16'd1);
+    wire scan_merge = scan_hit && cur_has_match && (ps_bid_q != cur_blob_id);
+
+    // RM_ALLOC with no match and no free blob ID: drop the run (not emitted,
+    // not kept for the next row) -- matches the golden model. Emitting it with
+    // the stale cur_blob_id corrupted whichever blob that was.
+    wire alloc_drop = !cur_has_match && (next_blob_id >= 8'(MAX_BLOBS));
+
+    assign idle = ((state == RM_ACCEPT) && !in_valid) || (state == RM_IDLE);
+
     // =========================================================================
     // Next-state logic
     // =========================================================================
     always_comb begin
         state_next = state;
 
-        case (state)
+        // clear returns to IDLE from ANY state, so a run caught mid-flight at
+        // the end of a frame can't leak into the next one
+        if (clear) state_next = RM_IDLE;
+        else case (state)
             RM_IDLE: begin
                 if (enable && !clear)
                     state_next = RM_ACCEPT;
@@ -140,26 +164,24 @@ module row_merger #(
                     state_next = RM_ALLOC;
                 else if (ps_xs_q > cur_xe + 16'd1)
                     state_next = RM_ALLOC;
+                else if (scan_merge)
+                    state_next = RM_MERGE;      // send it, then resume the scan
                 else
                     state_next = RM_SCAN_RD;
             end
 
             RM_ALLOC: begin
-                state_next = RM_EMIT;
+                state_next = alloc_drop ? RM_ACCEPT : RM_EMIT;
             end
 
             RM_EMIT: begin
-                if (out_valid && out_ready) begin
-                    if (merge_pending)
-                        state_next = RM_MERGE;
-                    else
-                        state_next = RM_ACCEPT;
-                end
+                if (out_valid && out_ready)
+                    state_next = RM_ACCEPT;
             end
 
             RM_MERGE: begin
                 if (merge_valid && merge_ready)
-                    state_next = RM_ACCEPT;
+                    state_next = RM_SCAN_RD;    // scan_ptr already advanced
             end
 
             RM_ROW_SWAP: begin
@@ -259,17 +281,14 @@ module row_merger #(
                     RM_SCAN_CMP: begin
                         if (ps_valid_q && !(ps_xs_q > cur_xe + 16'd1)) begin
                             // Check 8-connected overlap
-                            if (ps_xe_q + 16'd1 >= cur_xs &&
-                                ps_xs_q <= cur_xe + 16'd1) begin
-                                if (!cur_has_match) begin
-                                    cur_blob_id   <= ps_bid_q;
-                                    cur_has_match <= 1'b1;
-                                    cur_is_new    <= 1'b0;
-                                end else if (ps_bid_q != cur_blob_id) begin
-                                    merge_queue_a <= cur_blob_id;
-                                    merge_queue_b <= ps_bid_q;
-                                    merge_pending <= 1'b1;
-                                end
+                            if (scan_hit && !cur_has_match) begin
+                                cur_blob_id   <= ps_bid_q;
+                                cur_has_match <= 1'b1;
+                                cur_is_new    <= 1'b0;
+                            end else if (scan_merge) begin
+                                merge_queue_a <= cur_blob_id;
+                                merge_queue_b <= ps_bid_q;
+                                merge_pending <= 1'b1;   // RM_MERGE sends it now
                             end
 
                             if (ps_xe_q + 16'd1 < cur_xs) begin
@@ -293,6 +312,8 @@ module row_merger #(
                     end
 
                     RM_EMIT: begin
+                        // (a dropped run, alloc_drop, never reaches EMIT, so it is
+                        // neither emitted nor stored for the next row)
                         if (out_valid && out_ready) begin
                             // Store in current-row buffer
                             if (curr_count < RUN_W'(MAX_RUNS_PER_ROW - 1)) begin

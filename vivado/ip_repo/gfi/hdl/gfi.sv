@@ -50,6 +50,10 @@ module gfi #(
 ) (
     input  logic        clk,
     input  logic        rst_n,
+    // Synchronous frame abort: back to RECV row 0 with an empty pipeline. A
+    // frame cut short upstream (force-resync) can leave GFI mid-row or mid-EMIT;
+    // without this its stale output becomes the next frame's first pixels.
+    input  logic        clear,
 
     // config wires (no internal registers)
     input  logic        enable,          // 0 = bypass (identity, same latency)
@@ -217,7 +221,7 @@ module gfi #(
             m1.valid <= 1'b0; m2.valid <= 1'b0;
         end else begin
             // Flush the pipeline valids outside EMIT so a new EMIT starts clean.
-            if (state != S_EMIT) begin
+            if (state != S_EMIT || clear) begin
                 m1.valid <= 1'b0; m2.valid <= 1'b0;
             end else if (pipe_adv) begin
                 m1 <= m0;
@@ -281,6 +285,9 @@ module gfi #(
         if (!rst_n) begin
             state <= S_RECV; row_idx <= 16'd0; rcol <= 16'd0; wsel <= 2'd0;
             ecol <= 16'd0; emit_bottom <= 1'b0; frame_en <= 1'b0; frame_str <= 2'd0;
+        end else if (clear) begin
+            state <= S_RECV; row_idx <= 16'd0; rcol <= 16'd0; wsel <= 2'd0;
+            ecol <= 16'd0; emit_bottom <= 1'b0;
         end else begin
             case (state)
                 S_RECV: begin
@@ -330,6 +337,8 @@ module gfi #(
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             m_valid <= 1'b0; m_data <= 32'd0; m_sof <= 1'b0; m_eol <= 1'b0;
+        end else if (clear) begin
+            m_valid <= 1'b0; m_sof <= 1'b0; m_eol <= 1'b0;
         end else if (pipe_adv) begin
             m_valid <= m2.valid;
             m_data  <= out_word;

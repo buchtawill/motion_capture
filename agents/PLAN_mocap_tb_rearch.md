@@ -18,10 +18,10 @@ sweep that includes the **shipped 32/32 config**.
 ## Status (2026-12-27)
 
 Phases 0–2 done, Phase 3 partly (SVA + known-bug tests; random frames / coverage / soak still open).
-Old TB removed. `make sweep` + `make regress TOP=wrapper` green except tracked XFAILs (`scripts/xfail.txt`):
-lost_merge, last_row (incl. phantom into next frame), last_beat, blob_overflow, and **fifo_ovfl — new,
-fails at the shipped 32/32 only** (blob path stays column-shifted after overload; passes at 64/64).
-`make synth` (scripts/ooc_synth.tcl) written but not yet run.
+Old TB removed. All 5 bugs the new tests exposed are fixed in RTL (lost_merge, last_row, last_beat,
+blob_overflow, fifo_ovfl/GFI clear); `make sweep` + `make regress TOP=wrapper` fully green, xfail list empty.
+`make synth` 32/32: 26,116 LUT / 19,242 FF, OOC WNS +1.579 ns. **blob_table = 22,110 LUT (85%)** -- the
+utilization target, not row_merger (518 LUT).
 
 ## Problems with the old TB
 

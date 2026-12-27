@@ -49,13 +49,20 @@ module run_extractor (
     logic [15:0] cur_run_xs;
 
     // =========================================================================
-    // Output skid buffer (up to 2 runs can be produced per beat)
+    // Output buffer: up to 3 runs per beat -- with a run carried in from the
+    // previous beat, pixels 0 1 0 1 close two runs inside the beat and the end-
+    // of-row flush closes a third. (A 2-entry buffer silently dropped the third.)
     // =========================================================================
-    // Entry format: {last_in_row[49], row[48:33], xe[32:17], xs[16:1], valid[0]}
-    logic [49:0] out_buf [0:1];
-    logic [1:0]  out_wr_count;
-    logic [1:0]  out_rd_count;
-    logic        out_rd_ptr;
+    typedef struct packed {
+        logic        last_in_row;
+        logic [15:0] row;
+        logic [15:0] xe;
+        logic [15:0] xs;
+    } run_t;
+
+    run_t        out_buf [0:2];
+    logic [1:0]  out_rd_count;   // runs left to drain
+    logic [1:0]  out_rd_ptr;     // next entry to drain
 
     wire out_empty = (out_rd_count == 2'd0);
 
@@ -67,7 +74,7 @@ module run_extractor (
     logic [15:0] abs_col [0:3];
     logic [3:0]  valid_px;
 
-    logic [49:0] new_buf [0:1];
+    run_t        new_buf [0:2];
     logic [1:0]  new_count;
     logic        next_in_run;
     logic [15:0] next_run_xs;
@@ -92,12 +99,16 @@ module run_extractor (
         new_count   = 2'd0;
         new_buf[0]  = '0;
         new_buf[1]  = '0;
+        new_buf[2]  = '0;
         next_in_run = in_run;
         next_run_xs = cur_run_xs;
 
         beat_go = (state == RE_ACTIVE) && s_valid && s_ready;
 
         if (beat_go) begin
+            // At most 2 runs close inside a 4-px beat (a 1->0 edge needs a 0
+            // pixel after the run) and at most 1 more is flushed at end of row,
+            // so new_count never exceeds 3.
             for (int i = 0; i < 4; i++) begin
                 if (valid_px[i]) begin
                     if (fg[i] && !next_in_run) begin
@@ -105,26 +116,24 @@ module run_extractor (
                         next_run_xs = abs_col[i];
                     end else if (!fg[i] && next_in_run) begin
                         next_in_run = 1'b0;
-                        if (new_count < 2'd2) begin
-                            new_buf[new_count] = {1'b0, pix_row, abs_col[i] - 16'd1, next_run_xs};
-                            new_count = new_count + 2'd1;
-                        end
+                        new_buf[new_count] = '{last_in_row: 1'b0, row: pix_row,
+                                               xe: abs_col[i] - 16'd1, xs: next_run_xs};
+                        new_count = new_count + 2'd1;
                     end
                 end
             end
 
             // End of row: flush open run
             if (is_last_beat && next_in_run) begin
-                if (new_count < 2'd2) begin
-                    new_buf[new_count] = {1'b0, pix_row, hres - 16'd1, next_run_xs};
-                    new_count = new_count + 2'd1;
-                end
+                new_buf[new_count] = '{last_in_row: 1'b0, row: pix_row,
+                                       xe: hres - 16'd1, xs: next_run_xs};
+                new_count = new_count + 2'd1;
                 next_in_run = 1'b0;
             end
 
             // Mark the last run in this row
             if (is_last_beat && new_count > 2'd0) begin
-                new_buf[new_count - 2'd1][49] = 1'b1;
+                new_buf[new_count - 2'd1].last_in_row = 1'b1;
             end
         end
     end
@@ -133,8 +142,11 @@ module run_extractor (
     // Output mux
     // =========================================================================
     always_comb begin
-        run_valid = !out_empty;
-        {run_last_in_row, run_row, run_xe, run_xs} = out_buf[out_rd_ptr];
+        run_valid       = !out_empty;
+        run_last_in_row = out_buf[out_rd_ptr].last_in_row;
+        run_row         = out_buf[out_rd_ptr].row;
+        run_xe          = out_buf[out_rd_ptr].xe;
+        run_xs          = out_buf[out_rd_ptr].xs;
     end
 
     // Accept new beat when output buffer is drained
@@ -168,12 +180,12 @@ module run_extractor (
             pix_row     <= '0;
             in_run      <= 1'b0;
             cur_run_xs  <= '0;
-            out_wr_count <= '0;
             out_rd_count <= '0;
-            out_rd_ptr  <= 1'b0;
+            out_rd_ptr  <= '0;
             frame_done  <= 1'b0;
             out_buf[0]  <= '0;
             out_buf[1]  <= '0;
+            out_buf[2]  <= '0;
         end else begin
             frame_done <= 1'b0;
             state      <= state_next;
@@ -183,28 +195,23 @@ module run_extractor (
                 pix_row     <= '0;
                 in_run      <= 1'b0;
                 cur_run_xs  <= '0;
-                out_wr_count <= '0;
                 out_rd_count <= '0;
-                out_rd_ptr  <= 1'b0;
+                out_rd_ptr  <= '0;
             end else begin
-                // Drain output buffer on handshake
+                // Drain output buffer on handshake (a beat is only accepted when
+                // the buffer is empty, so drain and load never overlap)
                 if (run_valid && run_ready) begin
-                    if (out_rd_count == 2'd1) begin
-                        out_rd_count <= 2'd0;
-                        out_rd_ptr   <= 1'b0;
-                    end else if (out_rd_count == 2'd2) begin
-                        out_rd_count <= 2'd1;
-                        out_rd_ptr   <= 1'b1;
-                    end
+                    out_rd_count <= out_rd_count - 2'd1;
+                    out_rd_ptr   <= out_rd_ptr + 2'd1;
                 end
 
                 // Load new runs from accepted beat
                 if (beat_go) begin
                     out_buf[0]   <= new_buf[0];
                     out_buf[1]   <= new_buf[1];
-                    out_wr_count <= new_count;
+                    out_buf[2]   <= new_buf[2];
                     out_rd_count <= new_count;
-                    out_rd_ptr   <= 1'b0;
+                    out_rd_ptr   <= '0;
 
                     in_run      <= next_in_run;
                     cur_run_xs  <= next_run_xs;
