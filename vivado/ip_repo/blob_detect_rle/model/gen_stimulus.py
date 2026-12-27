@@ -91,6 +91,13 @@ def generate_test_cases(output_dir: str, threshold: int = 128) -> None:
         (10, 640,  400, 'blobs',  100,  3,  '640x400, 3 random blobs (race test A)'),
         (11, 640,  400, 'blobs',  101,  7,  '640x400, 7 random blobs (race test B)'),
         (12, 640,  400, 'blobs',  102, 12,  '640x400, 12 random blobs (race test C)'),
+        # Directed shapes for known/suspected RTL bugs and limits
+        # (agents/INVESTIGATION_blob_detect_rle_review.md). The model is the spec.
+        (20, 640,  400, 'comb',     0,  2,  '640x400, two combs: one run bridging 3 and 5 teeth (lost merge)'),
+        (21, 640,  400, 'corner',   0,  2,  '640x400, last-row right-edge run + bottom-right block (last-row drop)'),
+        (22, 640,  400, 'lastbeat', 0, 15,  '640x400, 3 runs closing in the last beat of a row (3rd run drop)'),
+        (23, 640,  400, 'dense',    0,  1,  '640x400, two 40-run rows under a full row (MAX_RUNS_PER_ROW cap)'),
+        (24, 640,  400, 'dots',     0, 70,  '640x400, 70 isolated dots (MAX_BLOBS overflow)'),
     ]
 
     for idx, width, height, mode, seed, num_blobs, desc in cases:
@@ -146,6 +153,60 @@ def generate_test_cases(output_dir: str, threshold: int = 128) -> None:
                 frame[mask] = 255
             blob_centers = [[cx1, cy], [cx2, cy]]
             blob_radii   = [r, r]
+
+        elif mode == 'comb':
+            # Vertical teeth (each its own label) joined by one bar on the row
+            # below: that single run overlaps every tooth -> needs N-1 merges.
+            frame = np.zeros((height, width), dtype=np.uint8)
+            for x0, teeth in ((100, 3), (300, 5)):
+                for t in range(teeth):
+                    frame[50:100, x0 + 20 * t: x0 + 20 * t + 5] = 255
+                frame[100:104, x0: x0 + 20 * (teeth - 1) + 5] = 255
+                blob_centers.append([x0 + 10 * (teeth - 1), 75])
+                blob_radii.append(10 * teeth)
+
+        elif mode == 'corner':
+            # A run on the very last row ending at the right edge, plus a block
+            # filling the bottom-right corner (last rows, last columns).
+            frame = np.zeros((height, width), dtype=np.uint8)
+            frame[height - 1, 200:260] = 255
+            frame[height - 10:, width - 20:] = 255
+            blob_centers = [[230, height - 1], [width - 10, height - 5]]
+            blob_radii   = [30, 10]
+
+        elif mode == 'lastbeat':
+            # Pixels 634..639 = 1 1 0 1 0 1: in the last 4-px beat (636..639) a run
+            # from the previous beat closes, a 1-px run closes, and a 1-px run is
+            # flushed at end of row -> 3 runs out of one beat. Rows 4 apart so
+            # each row's runs stay separate blobs.
+            frame = np.zeros((height, width), dtype=np.uint8)
+            for r in range(20, 20 + 4 * (num_blobs // 3), 4):
+                frame[r, [width - 6, width - 5, width - 3, width - 1]] = 255
+                blob_centers += [[width - 6, r], [width - 3, r], [width - 1, r]]
+                blob_radii   += [1, 0, 0]
+
+        elif mode == 'dense':
+            # Full row 99 (one label), row 100: 40 runs (2 px on, 14 off) that all
+            # inherit that label (no merges, no new IDs), row 101: the same 40
+            # runs, each connecting 1:1 to the run above. With
+            # MAX_RUNS_PER_ROW=32 only 31 of row 100's runs are kept, so runs
+            # 31..39 of row 101 start new blobs: 1 + 9 blobs; at 64 it's 1 blob.
+            # (Avoids runs bridging 3+ labels and blob-ID overflow.)
+            frame = np.zeros((height, width), dtype=np.uint8)
+            frame[99, :] = 255
+            for k in range(40):
+                frame[100:102, 16 * k: 16 * k + 2] = 255
+            blob_centers = [[width // 2, 100]]
+            blob_radii   = [width // 2]
+
+        elif mode == 'dots':
+            # num_blobs isolated single pixels on a grid -> blob-ID overflow
+            frame = np.zeros((height, width), dtype=np.uint8)
+            for k in range(num_blobs):
+                cx, cy = 20 + 60 * (k % 10), 20 + 50 * (k // 10)
+                frame[cy, cx] = 255
+                blob_centers.append([cx, cy])
+                blob_radii.append(0)
 
         else:
             raise ValueError(f'Unknown mode: {mode}')

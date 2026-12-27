@@ -22,6 +22,7 @@ import blob_detect_rle_model as model
 def main():
     parser = argparse.ArgumentParser(description="Run RLE model on all test frames")
     parser.add_argument("--dir", required=True, help="Directory with frame hex + meta files")
+    model.add_limit_args(parser)
     args = parser.parse_args()
 
     metas = sorted(glob.glob(os.path.join(args.dir, "frame_*_meta.json")))
@@ -41,7 +42,8 @@ def main():
             continue
 
         blobs = model.run_model(
-            hex_path, meta["width"], meta["height"], meta["threshold"])
+            hex_path, meta["width"], meta["height"], meta["threshold"],
+            max_blobs=args.max_blobs, max_runs_per_row=args.max_runs_per_row)
 
         out_path = os.path.join(args.dir, f"blobs_model_{idx}.json")
         with open(out_path, "w") as f:

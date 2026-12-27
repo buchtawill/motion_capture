@@ -37,7 +37,8 @@ def run_hist_model(hex_path: str, width: int, height: int) -> dict:
     Returns {"hist": [256 ints], "pixel_sum": int}.
     """
     pixels = load_hex_frame(hex_path, width, height)
-    arr = np.array(pixels, dtype=np.uint64) & 0xFF
+    # int64, not uint64: np.bincount refuses uint64 (safe-cast error on Windows numpy)
+    arr = np.array(pixels, dtype=np.int64) & 0xFF
     hist = np.bincount(arr, minlength=256)[:256]
     pixel_sum = int(arr.sum())
     return {"hist": [int(x) for x in hist], "pixel_sum": pixel_sum}

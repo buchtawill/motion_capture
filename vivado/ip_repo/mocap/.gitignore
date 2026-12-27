@@ -3,6 +3,7 @@
 rdl/rdl_out/
 
 # Simulation outputs
+sim/build/
 sim/sim_out/
 sim/*.jou
 sim/*.log

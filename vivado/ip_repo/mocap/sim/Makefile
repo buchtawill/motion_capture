@@ -1,131 +1,166 @@
-# =============================================================================
-# mocap_wrapper simulation
-# =============================================================================
-# Usage:
-#   make sim         — clean + compile + run (FST waveform)
-#   make compile     — compile only
-#   make run TEST=x  — run one test only (must compile first; see make test-list)
-#   make sim_fst     — alias of run
-#   ./run_regression.sh — each test in its own xsim invocation
-#   make verify      — gen stimulus + golden models, run, cosim-compare
-#   make clean       — remove sim_out/
+# mocap_top / mocap_wrapper simulation (xsim), Linux + Windows.
 #
-# DUT is the SystemVerilog core `mocap_top` (mocap_wrapper.v is the thin IP-
-# Integrator shell and is compiled here too, only to confirm it elaborates).
+#   make test TEST=<name> [SEED=n]   run one test (verif/tests/test_<name>.sv); SEED defaults to a
+#                                    fresh random value (printed, and in the log name)
+#   make test TEST=all               every test in one simulation
+#   make regress [JOBS=4]            every test as its own sim, in parallel, fresh seeds; summary table,
+#                                    non-zero exit on any FAIL that isn't XFAIL (scripts/regress.sh)
+#   make sweep [JOBS=4]              regress at every SWEEP config (MAX_BLOBS/MAX_RUNS_PER_ROW pairs)
+#   make tests                       list the tests
+#   make waves TEST=<name> [SEED=n]  rerun one test with full debug, writes build/run/.../waves.wdb
+#   make stim                        Python stimulus + golden expectations for the current config
+#   make compile                     xvlog + xelab only
+#   make synth                       OOC synth of mocap_wrapper at the current config (scripts/ooc_synth.tcl),
+#                                    hierarchical utilization in build/synth_b<MB>_r<MR>/
+#   make clean
 #
-# Cross-IP reuse (all unmodified):
-#   - stream_fifo : ../../common
-#   - isp_histogram : ../../isp          (two instances, ping-pong)
-#   - blob core   : ../../blob_detect_rle/hdl (run_extractor/row_merger/blob_table)
-#   - blob + hist Python goldens : ../../blob_detect_rle/model
+# Knobs:
+#   MAX_BLOBS ?= 32  MAX_RUNS_PER_ROW ?= 32   DUT generics; also passed to the Python model.
+#                                             Default = the shipped kv260 config (system.tcl).
+#   TOP ?= core | wrapper                     SV core mocap_top, or the Verilog IP-Integrator shell
+#   PY                                        python with numpy (default: repo venv on Linux, python on Windows)
+#   XILINX_VIVADO                             Vivado install (default C:/Xilinx/Vivado/2024.1 on Windows)
 #
-# NOTE on stream_fifo: isp_histogram, the blob core, AND mocap_top all
-# instantiate `stream_fifo` by name. Exactly ONE copy of the module may appear
-# in the compile list, so we pull the shared common/stream_fifo.sv and must NOT
-# also add blob_detect_rle/hdl/stream_fifo.sv (duplicate module definition).
-# =============================================================================
+# Layout (all outputs in build/):
+#   build/stim_b<MB>_r<MR>/          frame_NNNN.hex, expect_NNNN.hex, frames.manifest (read via +STIM=)
+#   build/<TOP>_b<MB>_r<MR>/         xvlog/xelab output + snapshot
+#   build/run/<test>_<cfg>_s<seed>/  per-run copy of the snapshot (safe in parallel), log in build/logs/
 
-TB       ?= tb_mocap_wrapper
-SNAPSHOT := tb_sim
-OUT_DIR  := sim_out/$(TB)
-
-SIM_DIR    := $(abspath .)
-HDL_DIR    := $(abspath ../hdl)
-RDL_DIR    := $(abspath ../rdl/rdl_out/rtl)
-INC_RDL    := $(abspath ../rdl)
-COMMON_DIR := $(abspath ../../common)
-ISP_DIR    := $(abspath ../../isp)
-BLOB_DIR   := $(abspath ../../blob_detect_rle)
-BLOB_MODEL := $(BLOB_DIR)/model
-GFI_DIR    := $(abspath ../../gfi)
-
-VIVADO_SETTINGS := /tools/Xilinx/Vivado/2024.1/settings64.sh
-MOCAP_ENV       := /home/will/Desktop/motion_capture/mocap_env/bin/activate
-
-# Shared RTL for both mocap testbenches (SV core + Verilog IP-Integrator shell).
-MOCAP_RTL := \
-	$(RDL_DIR)/mocap_regs_pkg.sv \
-	$(RDL_DIR)/mocap_regs.sv \
-	$(COMMON_DIR)/stream_fifo.sv \
-	$(ISP_DIR)/isp_histogram.sv \
-	$(BLOB_DIR)/hdl/run_extractor.sv \
-	$(BLOB_DIR)/hdl/row_merger.sv \
-	$(BLOB_DIR)/hdl/blob_table.sv \
-	$(GFI_DIR)/hdl/gfi.sv \
-	$(HDL_DIR)/mocap_top.sv \
-	$(HDL_DIR)/mocap_wrapper.v
-
-# tb_mocap_wrapper   : DUT = SV core mocap_top (backdoor + cosim vs goldens)
-SRCS_tb_mocap_wrapper := $(MOCAP_RTL) $(SIM_DIR)/tb_mocap_wrapper.sv
-INCDIRS_tb_mocap_wrapper := $(INC_RDL)
-
-# tb_mocap_wrapper_v : DUT = Verilog shell mocap_wrapper (frontdoor integration)
-SRCS_tb_mocap_wrapper_v := $(MOCAP_RTL) $(SIM_DIR)/tb_mocap_wrapper_v.sv
-INCDIRS_tb_mocap_wrapper_v := $(INC_RDL)
-
-SRCS    := $(SRCS_$(TB))
-INCDIRS := $(INCDIRS_$(TB))
-
-ifeq ($(SRCS),)
-$(error Unknown TB '$(TB)'. Add a SRCS_$(TB) entry to the Makefile.)
+MAX_BLOBS        ?= 32
+MAX_RUNS_PER_ROW ?= 32
+TOP              ?= core
+TEST             ?= all
+SWEEP            ?= 32/32 64/64
+JOBS             ?= 4
+ifndef SEED
+SEED := $(shell echo $$(( (RANDOM << 15) | RANDOM )))
 endif
 
-TEST ?= all
+SIM_DIR  := $(abspath .)
+IP_DIR   := $(abspath ..)
+REPO     := $(abspath ../../../..)
+CFG      := b$(MAX_BLOBS)_r$(MAX_RUNS_PER_ROW)
+STIM     := build/stim_$(CFG)
+BLD      := build/$(TOP)_$(CFG)
+SNAP     := tb_$(TOP)_$(CFG)
+RUN_NAME := $(TEST)_$(TOP)_$(CFG)_s$(SEED)
+RUN_DIR  := build/run/$(RUN_NAME)
+LOG      := build/logs/$(RUN_NAME).log
 
-XVLOG_INC := $(addprefix -i ,$(INCDIRS) $(SIM_DIR))
+ifeq ($(OS),Windows_NT)
+XILINX_VIVADO ?= C:/Xilinx/Vivado/2024.1
+BAT := .bat
+PY  ?= python
+else
+XILINX_VIVADO ?= /tools/Xilinx/Vivado/2024.1
+BAT :=
+PY  ?= $(if $(wildcard $(REPO)/mocap_env/bin/python),$(REPO)/mocap_env/bin/python,python3)
+endif
+XVLOG  := $(XILINX_VIVADO)/bin/xvlog$(BAT)
+XELAB  := $(XILINX_VIVADO)/bin/xelab$(BAT)
+XSIM   := $(XILINX_VIVADO)/bin/xsim$(BAT)
+VIVADO := $(XILINX_VIVADO)/bin/vivado$(BAT)
 
-.PHONY: all compile run sim_fst sim stim verify clean cleanall test-list
+RDL_RTL := $(IP_DIR)/rdl/rdl_out/rtl
+MODEL   := $(IP_DIR)/../blob_detect_rle/model
 
-all:
-	@echo "Usage: make sim   |   make verify"
+RTL := \
+	$(RDL_RTL)/mocap_regs_pkg.sv \
+	$(RDL_RTL)/mocap_regs.sv \
+	$(IP_DIR)/../common/stream_fifo.sv \
+	$(IP_DIR)/../isp/isp_histogram.sv \
+	$(IP_DIR)/../blob_detect_rle/hdl/run_extractor.sv \
+	$(IP_DIR)/../blob_detect_rle/hdl/row_merger.sv \
+	$(IP_DIR)/../blob_detect_rle/hdl/blob_table.sv \
+	$(IP_DIR)/../gfi/hdl/gfi.sv \
+	$(IP_DIR)/hdl/mocap_top.sv \
+	$(IP_DIR)/hdl/mocap_wrapper.v
 
-# tb_mocap_wrapper reads generated frame_*.hex stimulus via $readmemh at
-# runtime, so regenerate it (+ golden models) into OUT_DIR before compiling.
-stim:
-	mkdir -p $(OUT_DIR)
-	bash -c ". $(MOCAP_ENV) && python $(BLOB_MODEL)/gen_stimulus.py --output-dir $(abspath $(OUT_DIR))"
-	bash -c ". $(MOCAP_ENV) && python $(BLOB_MODEL)/run_models.py    --dir $(abspath $(OUT_DIR))"
-	bash -c ". $(MOCAP_ENV) && python $(BLOB_MODEL)/isp_hist_model.py --dir $(abspath $(OUT_DIR))"
+TESTS  := $(sort $(patsubst verif/tests/test_%.sv,%,$(wildcard verif/tests/test_*.sv)))
+VERIF  := verif/tb_if.sv verif/tb_pkg.sv verif/tb_sva.sv verif/tb_top.sv
+DEFINE := $(if $(filter wrapper,$(TOP)),-d TOP_WRAPPER,)
 
-compile: stim
-	mkdir -p $(OUT_DIR)
-	bash -c ". $(VIVADO_SETTINGS) && cd $(OUT_DIR) && xvlog --sv $(XVLOG_INC) $(SRCS) --log xvlog.log"
-	bash -c ". $(VIVADO_SETTINGS) && cd $(OUT_DIR) && xelab $(TB) -snapshot $(SNAPSHOT) -debug all --log xelab.log"
+.PHONY: all help tests stim compile test waves regress sweep synth clean
 
-# run: simulate only (no recompile). TEST=<name>|all (see `make test-list`).
-run:
-	bash -c ". $(VIVADO_SETTINGS) && cd $(OUT_DIR) && xsim $(SNAPSHOT) -testplusarg TEST=$(TEST) -tclbatch $(SIM_DIR)/wave_vcd.tcl --log xsim_$(TEST).log && vcd2fst -v ./waves.vcd -f ./$(TB)_$(TEST).fst"
+all help:
+	@sed -n '2,32p' Makefile | sed 's/^# \{0,1\}//'
 
-sim_fst: run
+tests:
+	@echo $(TESTS)
 
-test-list:
-	@echo "Valid TEST names: all regs datapath edge_frames pingpong ownership reset cycle_cnt fifo_ovfl ack_race"
+# ---- stimulus + Python golden expectations ----------------------------------
+$(STIM)/frames.manifest: $(MODEL)/gen_stimulus.py $(MODEL)/blob_detect_rle_model.py $(MODEL)/isp_hist_model.py scripts/gen_expect.py
+	@mkdir -p $(STIM)
+	$(PY) $(MODEL)/gen_stimulus.py --output-dir $(STIM)
+	$(PY) scripts/gen_expect.py --dir $(STIM) --max-blobs $(MAX_BLOBS) --max-runs-per-row $(MAX_RUNS_PER_ROW)
 
-sim: clean compile sim_fst
+stim: $(STIM)/frames.manifest
 
-# verify: the SV self-checks in the TB are the primary pass/fail gate; the
-# cosim compare against the Python goldens is a secondary datapath check.
-OUT_ABS := $(abspath $(OUT_DIR))
+# ---- compile ----------------------------------------------------------------
+# test_list.svh: includes every test class + name -> object factory (one file per test, no table to edit)
+build/test_list.svh: $(wildcard verif/tests/test_*.sv)
+	@mkdir -p build
+	@{ echo "// generated by Makefile from verif/tests/test_*.sv -- do not edit"; \
+	   for t in $(TESTS); do echo "\`include \"tests/test_$$t.sv\""; done; \
+	   echo "function automatic test_base create_test(string name, env e);"; \
+	   for t in $(TESTS); do echo "    if (name == \"$$t\") begin test_$$t t = new(e); return t; end"; done; \
+	   echo "    return null;"; \
+	   echo "endfunction"; \
+	   echo "function automatic void all_test_names(ref string q[\$$]);"; \
+	   echo "    q.delete();"; \
+	   for t in $(TESTS); do echo "    q.push_back(\"$$t\");"; done; \
+	   echo "endfunction"; } > $@
 
-verify: sim
-	@echo "--- cosim compare: blobs ---"
-	@bash -c '. $(MOCAP_ENV) && cd $(BLOB_MODEL) && for f in $(OUT_ABS)/blobs_rtl_*.hex; do \
-		idx=$$(basename $$f | sed -E "s/blobs_rtl_([0-9]+)\.hex/\1/"); \
-		model=$(OUT_ABS)/blobs_model_$$idx.json; \
-		if [ -f $$model ]; then echo "[$$idx] blobs:"; python compare.py --rtl-output $$f --model-output $$model || true; fi; \
-	done'
-	@echo "--- cosim compare: histograms ---"
-	@bash -c '. $(MOCAP_ENV) && for f in $(OUT_ABS)/hist_rtl_*.hex; do \
-		idx=$$(basename $$f | sed -E "s/hist_rtl_([0-9]+)\.hex/\1/"); \
-		model=$(OUT_ABS)/hist_model_$$idx.json; \
-		if [ -f $$model ]; then \
-			echo "[$$idx] hist: $$(python -c "import json; a=[int(l,16) for l in open('\''$$f'\'')]; b=json.load(open('\''$$model'\''))['\''hist'\'']; print('\''MATCH'\'' if a==b else '\''MISMATCH'\'')")"; \
-		fi; \
-	done'
+# (-generic_top / -testplusarg go through option files: cmd.exe splits A=B arguments of the .bat)
+$(BLD)/.elab.stamp: $(RTL) $(VERIF) $(wildcard verif/tests/*.sv) build/test_list.svh
+	@test -f $(RDL_RTL)/mocap_regs.sv || { echo "missing $(RDL_RTL): run PeakRDL (make -C ../rdl rtl)"; exit 1; }
+	@mkdir -p $(BLD)
+	cd $(BLD) && $(XVLOG) --sv $(DEFINE) -i $(IP_DIR)/rdl -i $(SIM_DIR)/build -i $(SIM_DIR)/verif \
+		$(RTL) $(addprefix $(SIM_DIR)/,$(VERIF)) -log xvlog.log > /dev/null
+	@echo "-generic_top MAX_BLOBS=$(MAX_BLOBS) -generic_top MAX_RUNS_PER_ROW=$(MAX_RUNS_PER_ROW)" > $(BLD)/elab.opt
+	cd $(BLD) && $(XELAB) tb_top -snapshot $(SNAP) -timescale 1ns/1ps -f elab.opt -log xelab.log > /dev/null
+	cd $(BLD) && $(XELAB) tb_top -snapshot $(SNAP)_dbg -debug typical -timescale 1ns/1ps -f elab.opt -log xelab_dbg.log > /dev/null
+	@touch $@
+
+compile: $(BLD)/.elab.stamp
+
+# ---- run --------------------------------------------------------------------
+# Each run gets a private copy of the snapshot (xsim writes into xsim.dir/<snap>/).
+# PASS = "SUCCESS: ALL TESTS PASSED" and no "[FAIL]" line in the log.
+define run_xsim
+	@mkdir -p build/logs
+	@echo "-testplusarg TEST=$(TEST) -testplusarg SEED=$(SEED) -testplusarg STIM=$(abspath $(STIM)) -sv_seed $(SEED)" > build/logs/$(RUN_NAME).opt
+	@rm -rf $(RUN_DIR) && mkdir -p $(RUN_DIR)/xsim.dir && cp -r $(BLD)/xsim.dir/$(1) $(RUN_DIR)/xsim.dir/
+	@cd $(RUN_DIR) && $(XSIM) $(1) -f ../../logs/$(RUN_NAME).opt $(2) -log ../../../$(LOG) > /dev/null 2>&1 || true
+endef
+
+test: $(if $(NOBUILD),,stim compile)
+	$(call run_xsim,$(SNAP),-R)
+	@grep -E "^\[TEST\]|\[FAIL\]|SVA|Results:" $(LOG) | head -40
+	@if grep -q "SUCCESS: ALL TESTS PASSED" $(LOG) && ! grep -q "\[FAIL\]" $(LOG); then \
+		echo "PASS $(TEST) (seed $(SEED)) -> $(LOG)"; rm -rf $(RUN_DIR); \
+	else echo "FAIL $(TEST) (seed $(SEED)) -> $(LOG)"; exit 1; fi
+
+waves: stim compile
+	@mkdir -p build/logs
+	@printf 'log_wave -r /\nrun all\nquit\n' > build/logs/waves.tcl
+	$(call run_xsim,$(SNAP)_dbg,-tclbatch ../../logs/waves.tcl -wdb waves.wdb)
+	@echo "waves: $(RUN_DIR)/waves.wdb  (open with: xsim -gui $(RUN_DIR)/waves.wdb)"
+
+regress: stim compile
+	@bash scripts/regress.sh "$(MAKE)" "$(JOBS)" "$(TOP)" "$(MAX_BLOBS)" "$(MAX_RUNS_PER_ROW)" $(TESTS)
+
+sweep:
+	@rc=0; for c in $(SWEEP); do \
+		$(MAKE) --no-print-directory regress MAX_BLOBS=$${c%/*} MAX_RUNS_PER_ROW=$${c#*/} JOBS=$(JOBS) TOP=$(TOP) || rc=1; \
+	done; exit $$rc
+
+# ---- OOC synthesis ----------------------------------------------------------
+synth:
+	@mkdir -p build/synth_$(CFG)
+	cd build/synth_$(CFG) && $(VIVADO) -mode batch -nojournal -nolog -source $(SIM_DIR)/scripts/ooc_synth.tcl \
+		-tclargs $(MAX_BLOBS) $(MAX_RUNS_PER_ROW) $(IP_DIR)
+	@grep -E "^\| *(mocap_wrapper|u_mocap_top|u_|  )" build/synth_$(CFG)/util_hier.rpt | head -30
 
 clean:
-	rm -rf sim_out
-	rm -f *.jou *.log
-	rm -rf .Xil xsim.dir
-
-cleanall: clean
+	rm -rf build *.jou *.log *.pb .Xil xsim.dir sim_out

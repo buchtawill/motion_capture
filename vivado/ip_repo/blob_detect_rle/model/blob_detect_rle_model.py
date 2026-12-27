@@ -113,25 +113,33 @@ def _overlap_8conn(xs_c: int, xe_c: int, xs_p: int, xe_p: int) -> bool:
     return xs_c <= xe_p + 1 and xs_p <= xe_c + 1
 
 
-def process_frame(pixels: list, width: int, height: int, threshold: int) -> list:
+def process_frame(pixels: list, width: int, height: int, threshold: int,
+                  max_blobs: int = MAX_BLOBS, max_runs_per_row=None) -> tuple:
     """
     Run RLE-based streaming CCL.
 
-    Returns a list of MAX_BLOBS descriptor dicts (sparse — many will have
-    count==0).  Each descriptor is keyed by its allocated blob_id.
+    max_blobs:        blob_table capacity (RTL MAX_BLOBS). A run that would
+                      allocate blob id >= max_blobs is dropped.
+    max_runs_per_row: RTL MAX_RUNS_PER_ROW, or None for no limit. row_merger
+                      keeps at most max_runs_per_row-1 runs of a row
+                      (curr_count < MAX_RUNS_PER_ROW-1) as the "previous row"
+                      for the next row's connectivity. Runs past that are still
+                      labeled and accumulated, but can't connect downward.
 
-    Descriptor fields:
-      count, sum_x, sum_y, xmin, xmax, ymin, ymax
+    Returns (desc, uf): desc is a list of max_blobs descriptor dicts (sparse,
+    None = unallocated), keyed by allocated blob_id; uf is the final
+    union-find. Descriptor fields: count, sum_x, sum_y, xmin, xmax, ymin, ymax
     """
-    uf = UnionFind(MAX_BLOBS)
+    uf = UnionFind(max_blobs)
     next_id = 0
+    keep_runs = None if max_runs_per_row is None else max(max_runs_per_row - 1, 0)
 
     # Descriptor table — one slot per allocated blob_id
-    desc = [None] * MAX_BLOBS   # None = unallocated
+    desc = [None] * max_blobs   # None = unallocated
 
     def alloc_blob():
         nonlocal next_id
-        if next_id >= MAX_BLOBS:
+        if next_id >= max_blobs:
             return -1            # overflow — drop
         bid = next_id
         next_id += 1
@@ -197,11 +205,12 @@ def process_frame(pixels: list, width: int, height: int, threshold: int) -> list
 
             if assigned_id >= 0:
                 accumulate(assigned_id, xs_c, xe_c, row)
-                curr_runs.append((xs_c, xe_c, assigned_id))
+                if keep_runs is None or len(curr_runs) < keep_runs:
+                    curr_runs.append((xs_c, xe_c, assigned_id))
 
         prev_runs = curr_runs
 
-    return desc
+    return desc, uf
 
 
 # ---------------------------------------------------------------------------
@@ -257,7 +266,8 @@ def flatten_blobs(desc: list, uf: 'UnionFind') -> list:
 # Top-level entry point
 # ---------------------------------------------------------------------------
 
-def run_model(hex_path: str, width: int, height: int, threshold: int) -> list:
+def run_model(hex_path: str, width: int, height: int, threshold: int,
+              max_blobs: int = MAX_BLOBS, max_runs_per_row=None) -> list:
     """
     Read frame from hex file, run RLE-based streaming CCL, return blob descriptors.
 
@@ -267,85 +277,26 @@ def run_model(hex_path: str, width: int, height: int, threshold: int) -> list:
       sum_y: int   (sum of y coordinates of foreground pixels)
       xmin, xmax, ymin, ymax: int  (pixel-exact bounding box)
 
-    MAX_BLOBS = 64; blobs beyond that limit are silently dropped.
+    max_blobs / max_runs_per_row mirror the RTL generics (see process_frame).
     All arithmetic is integer — no floats.
     """
     pixels = load_hex_frame(hex_path, width, height)
-
-    # Build a fresh union-find so flatten_blobs can use it
-    uf = UnionFind(MAX_BLOBS)
-    next_id = 0
-
-    # --- inline process_frame so we can hand uf to flatten_blobs ---
-    desc = [None] * MAX_BLOBS
-
-    def alloc_blob():
-        nonlocal next_id
-        if next_id >= MAX_BLOBS:
-            return -1
-        bid = next_id
-        next_id += 1
-        desc[bid] = {
-            'count': 0, 'sum_x': 0, 'sum_y': 0,
-            'xmin': width,  'xmax': -1,
-            'ymin': height, 'ymax': -1,
-        }
-        return bid
-
-    def accumulate(bid: int, xs: int, xe: int, row: int) -> None:
-        root = uf.find(bid)
-        if desc[root] is None:
-            desc[root] = {
-                'count': 0, 'sum_x': 0, 'sum_y': 0,
-                'xmin': width,  'xmax': -1,
-                'ymin': height, 'ymax': -1,
-            }
-        d = desc[root]
-        run_len    = xe - xs + 1
-        d['count'] += run_len
-        d['sum_x'] += (xs + xe) * run_len // 2
-        d['sum_y'] += row * run_len
-        if xs < d['xmin']: d['xmin'] = xs
-        if xe > d['xmax']: d['xmax'] = xe
-        if row < d['ymin']: d['ymin'] = row
-        if row > d['ymax']: d['ymax'] = row
-
-    prev_runs = []
-
-    for row in range(height):
-        curr_runs_raw = extract_runs(pixels, row, width, threshold)
-        curr_runs = []
-
-        for (xs_c, xe_c) in curr_runs_raw:
-            assigned_id = -1
-
-            for (xs_p, xe_p, bid_p) in prev_runs:
-                if not _overlap_8conn(xs_c, xe_c, xs_p, xe_p):
-                    continue
-                root_p = uf.find(bid_p)
-                if assigned_id < 0:
-                    assigned_id = root_p
-                else:
-                    root_a = uf.find(assigned_id)
-                    if root_a != root_p:
-                        uf.union(root_a, root_p)
-                        assigned_id = uf.find(root_a)
-
-            if assigned_id < 0:
-                assigned_id = alloc_blob()
-
-            if assigned_id >= 0:
-                accumulate(assigned_id, xs_c, xe_c, row)
-                curr_runs.append((xs_c, xe_c, assigned_id))
-
-        prev_runs = curr_runs
-
+    desc, uf = process_frame(pixels, width, height, threshold,
+                             max_blobs=max_blobs, max_runs_per_row=max_runs_per_row)
     return flatten_blobs(desc, uf)
 
 
 # ---------------------------------------------------------------------------
 # Standalone CLI
 # ---------------------------------------------------------------------------
+
+def add_limit_args(parser: argparse.ArgumentParser) -> None:
+    """--max-blobs / --max-runs-per-row, shared by every CLI that runs the model."""
+    parser.add_argument('--max-blobs', type=int, default=MAX_BLOBS,
+                        help=f'RTL MAX_BLOBS (default {MAX_BLOBS})')
+    parser.add_argument('--max-runs-per-row', type=int, default=None,
+                        help='RTL MAX_RUNS_PER_ROW (default: no limit)')
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description='Blob detect RLE functional model')
@@ -355,9 +306,11 @@ def main() -> None:
     parser.add_argument('--threshold', type=int, default=128)
     parser.add_argument('--output',    default='blobs_rle_model.json',
                         help='Output JSON file (default: blobs_rle_model.json)')
+    add_limit_args(parser)
     args = parser.parse_args()
 
-    blobs = run_model(args.input, args.width, args.height, args.threshold)
+    blobs = run_model(args.input, args.width, args.height, args.threshold,
+                      max_blobs=args.max_blobs, max_runs_per_row=args.max_runs_per_row)
 
     result = {'blob_count': len(blobs), 'blobs': blobs}
     with open(args.output, 'w') as f:

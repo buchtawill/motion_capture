@@ -1,0 +1,9 @@
+# Known, open RTL bugs: tests listed here run and are reported as XFAIL, but don't
+# fail `make regress`. Remove a line once the bug is fixed (regress flags it XPASS).
+# See agents/INVESTIGATION_blob_detect_rle_review.md.
+# <test name>    <short reason>
+lost_merge       row_merger holds one pending merge; a run bridging 3+ labels splits the blob
+last_row         frame_done can fire before the last row's runs leave row_merger
+last_beat        run_extractor buffers 2 runs; a 3rd run closing in the last beat is dropped
+blob_overflow    overflowing runs are emitted with a stale blob ID
+fifo_ovfl        NEW 2026-12-27: at 32/32 (not 64/64) the blob path stays column-shifted after the overload burst (x=100 reads 576, 572...)
