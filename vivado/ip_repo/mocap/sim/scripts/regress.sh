@@ -16,8 +16,10 @@ XFAIL=" $(grep -v '^\s*#' "$XFAIL_FILE" 2>/dev/null | awk '{print $1}' | tr '\n'
 mkdir -p build/logs
 JOBLIST="build/logs/regress_${CFG}_jobs.txt"
 : > "$JOBLIST"
+# REGRESS_SEED=<n>: same seed for every test (reproducible SIM TIME, e.g. to show a
+# refactor is cycle-identical); default is a fresh random seed per test.
 for t in "${TESTS[@]}"; do
-    echo "$t $(( (RANDOM << 15) | RANDOM ))" >> "$JOBLIST"
+    echo "$t ${REGRESS_SEED:-$(( (RANDOM << 15) | RANDOM ))}" >> "$JOBLIST"
 done
 
 echo "regress: ${#TESTS[@]} tests, $CFG, $JOBS in parallel"

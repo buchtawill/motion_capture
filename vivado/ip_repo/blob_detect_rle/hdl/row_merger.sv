@@ -45,18 +45,24 @@ module row_merger #(
     localparam int RUN_W  = $clog2(MAX_RUNS_PER_ROW);
 
     // =========================================================================
-    // Previous-row run buffer
+    // Previous-row / current-row run buffers: ONE memory, two banks.
+    // prev row = bank bank_sel, current row = bank ~bank_sel; RM_ROW_SWAP just
+    // flips bank_sel. (The old separate prev_*/curr_* arrays were copied whole
+    // in one cycle at every row swap, which forced them into flip-flops.)
+    // One write (RM_EMIT, current bank) + one async read (RM_SCAN_RD, previous
+    // bank, registered into ps_*_q as before) -> distributed RAM.
     // =========================================================================
-    logic [15:0] prev_xs  [0:MAX_RUNS_PER_ROW-1];
-    logic [15:0] prev_xe  [0:MAX_RUNS_PER_ROW-1];
-    logic [6:0]  prev_bid [0:MAX_RUNS_PER_ROW-1];
-    logic [RUN_W-1:0] prev_count;
+    typedef struct packed {
+        logic [15:0] xs;
+        logic [15:0] xe;
+        logic [6:0]  bid;
+    } run_ent_t;
 
-    // Current-row run buffer
-    logic [15:0] curr_xs  [0:MAX_RUNS_PER_ROW-1];
-    logic [15:0] curr_xe  [0:MAX_RUNS_PER_ROW-1];
-    logic [6:0]  curr_bid [0:MAX_RUNS_PER_ROW-1];
+    (* ram_style = "distributed" *) run_ent_t run_mem [0:2*(2**RUN_W)-1];
+    logic             bank_sel;
+    logic [RUN_W-1:0] prev_count;
     logic [RUN_W-1:0] curr_count;
+    logic             run_we;
 
     // =========================================================================
     // FSM
@@ -125,6 +131,17 @@ module row_merger #(
     wire alloc_drop = !cur_has_match && (next_blob_id >= 8'(MAX_BLOBS));
 
     assign idle = ((state == RM_ACCEPT) && !in_valid) || (state == RM_IDLE);
+
+    // current-row store (same condition as before: out handshake, buffer not full)
+    assign run_we = !clear && (state == RM_EMIT) && out_valid && out_ready &&
+                    (curr_count < RUN_W'(MAX_RUNS_PER_ROW - 1));
+
+    always_ff @(posedge clk) begin
+        if (run_we) run_mem[{~bank_sel, curr_count}] <= '{xs: cur_xs, xe: cur_xe, bid: cur_blob_id};
+    end
+
+    run_ent_t prev_rd;
+    assign prev_rd = run_mem[{bank_sel, scan_ptr}];
 
     // =========================================================================
     // Next-state logic
@@ -218,6 +235,7 @@ module row_merger #(
             state         <= RM_IDLE;
             prev_count    <= '0;
             curr_count    <= '0;
+            bank_sel      <= 1'b0;
             scan_ptr      <= '0;
             scan_start    <= '0;
             next_blob_id  <= '0;
@@ -269,9 +287,9 @@ module row_merger #(
                     // Register the wide prev[] read; scan_ptr is the address this
                     // cycle, ps_ptr_q/ps_valid_q remember it for RM_SCAN_CMP.
                     RM_SCAN_RD: begin
-                        ps_xs_q    <= prev_xs[scan_ptr];
-                        ps_xe_q    <= prev_xe[scan_ptr];
-                        ps_bid_q   <= prev_bid[scan_ptr];
+                        ps_xs_q    <= prev_rd.xs;
+                        ps_xe_q    <= prev_rd.xe;
+                        ps_bid_q   <= prev_rd.bid;
                         ps_ptr_q   <= scan_ptr;
                         ps_valid_q <= (scan_ptr < prev_count);
                     end
@@ -314,15 +332,7 @@ module row_merger #(
                     RM_EMIT: begin
                         // (a dropped run, alloc_drop, never reaches EMIT, so it is
                         // neither emitted nor stored for the next row)
-                        if (out_valid && out_ready) begin
-                            // Store in current-row buffer
-                            if (curr_count < RUN_W'(MAX_RUNS_PER_ROW - 1)) begin
-                                curr_xs[curr_count]  <= cur_xs;
-                                curr_xe[curr_count]  <= cur_xe;
-                                curr_bid[curr_count] <= cur_blob_id;
-                                curr_count           <= curr_count + 1'b1;
-                            end
-                        end
+                        if (run_we) curr_count <= curr_count + 1'b1;   // (run_mem write above)
                     end
 
                     RM_MERGE: begin
@@ -332,16 +342,13 @@ module row_merger #(
                     end
 
                     RM_ROW_SWAP: begin
-                        if (in_row == last_seen_row + 16'd1) begin
-                            for (int i = 0; i < MAX_RUNS_PER_ROW; i++) begin
-                                prev_xs[i]  <= curr_xs[i];
-                                prev_xe[i]  <= curr_xe[i];
-                                prev_bid[i] <= curr_bid[i];
-                            end
+                        // current bank becomes the previous row (if adjacent;
+                        // otherwise prev_count = 0 makes its contents irrelevant)
+                        bank_sel <= ~bank_sel;
+                        if (in_row == last_seen_row + 16'd1)
                             prev_count <= curr_count;
-                        end else begin
+                        else
                             prev_count <= '0;
-                        end
                         curr_count    <= '0;
                         scan_start    <= '0;
                         scan_ptr      <= '0;

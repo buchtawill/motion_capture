@@ -82,6 +82,15 @@ module tb_top #(
     assign p.read_bank     = `CORE.read_bank_q;
     assign p.hist_fifo_err = `CORE.hist_fifo_err_sticky;
 
+    // +FC_TRACE: log every frame-control state change (cycle-level debug / timing diffs)
+    bit         fc_trace = $test$plusargs("FC_TRACE");
+    logic [3:0] fc_prev  = 4'hF;
+    always @(posedge clk) begin
+        if (fc_trace && p.fc_state !== fc_prev)
+            $display("[FC_TRACE] %0t ns fc_state %0d -> %0d", $time, fc_prev, p.fc_state);
+        fc_prev <= p.fc_state;
+    end
+
     // =========================================================================
     // Test dispatch
     // =========================================================================
@@ -136,6 +145,7 @@ module tb_top #(
         $display("==============================================");
 
         e = new(axil, axis, p, MAX_BLOBS, MAX_RUNS_PER_ROW);
+        e.src.seed(seed);
         e.start();
 
         all_test_names(names);

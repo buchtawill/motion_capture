@@ -79,16 +79,14 @@ module gfi #(
     localparam int BEATS_MAX = MAX_WIDTH / PX_PER_BEAT;
     localparam int AW        = $clog2(BEATS_MAX);
 
-    // 3 line buffers, each replicated x3 (left/centre/right read port). BRAM.
-    (* ram_style = "block" *) logic [31:0] b0l [0:BEATS_MAX-1];
-    (* ram_style = "block" *) logic [31:0] b0c [0:BEATS_MAX-1];
-    (* ram_style = "block" *) logic [31:0] b0r [0:BEATS_MAX-1];
-    (* ram_style = "block" *) logic [31:0] b1l [0:BEATS_MAX-1];
-    (* ram_style = "block" *) logic [31:0] b1c [0:BEATS_MAX-1];
-    (* ram_style = "block" *) logic [31:0] b1r [0:BEATS_MAX-1];
-    (* ram_style = "block" *) logic [31:0] b2l [0:BEATS_MAX-1];
-    (* ram_style = "block" *) logic [31:0] b2c [0:BEATS_MAX-1];
-    (* ram_style = "block" *) logic [31:0] b2r [0:BEATS_MAX-1];
+    // 3 line buffers, ONE block RAM each (1 write port, 1 registered read port).
+    // The 3-word horizontal window (columns c-1, c, c+1) is built from a sliding
+    // read: each EMIT step reads word c+1, and c / c-1 are the two previous reads
+    // held in registers. (Previously each buffer was replicated x3 to get three
+    // parallel read ports: 9 RAMB18 instead of 3.)
+    (* ram_style = "block" *) logic [31:0] b0 [0:BEATS_MAX-1];
+    (* ram_style = "block" *) logic [31:0] b1 [0:BEATS_MAX-1];
+    (* ram_style = "block" *) logic [31:0] b2 [0:BEATS_MAX-1];
 
     wire [15:0] hbeats = {2'b0, hres[15:2]};   // hres/4 (hres is a mult of 4)
 
@@ -139,10 +137,13 @@ module gfi #(
     wire [1:0] eff_top = top_rep ? mid_buf : top_buf;
     wire [1:0] eff_bot = bot_rep ? mid_buf : bot_buf;
 
-    // read addresses (clamped) for this column
-    wire [AW-1:0] a_c = ecol[AW-1:0];
-    wire [AW-1:0] a_l = (ecol == 16'd0)            ? ecol[AW-1:0] : (ecol[AW-1:0] - 1'b1);
-    wire [AW-1:0] a_r = (ecol == (hbeats - 16'd1)) ? ecol[AW-1:0] : (ecol[AW-1:0] + 1'b1);
+    // Sliding-window read address: the RIGHT neighbour c+1 (clamped at the last
+    // column). Outside the active columns -- RECV, and the drain steps after the
+    // last column of an EMIT pass -- it reads word 0, which primes the read
+    // register so column 0's window is complete on the first EMIT step.
+    wire [AW-1:0] a_r = (state != S_EMIT || ecol >= hbeats) ? '0 :
+                        (ecol == (hbeats - 16'd1))          ? ecol[AW-1:0] :
+                                                              (ecol[AW-1:0] + 1'b1);
 
     // Metadata carried down the pipeline so sof/eol/roles/borders stay aligned.
     typedef struct packed {
@@ -187,18 +188,30 @@ module gfi #(
     // =========================================================================
     logic [31:0] q0l,q0c,q0r, q1l,q1c,q1r, q2l,q2c,q2r;
 
+    // Read register loads every RECV cycle (priming word 0) and on each EMIT step.
+    wire rd_en = (state != S_EMIT) || pipe_adv;
+
     always_ff @(posedge clk) begin
         if (in_fire) begin
             case (wsel)
-                2'd0: begin b0l[rcol[AW-1:0]]<=s_data; b0c[rcol[AW-1:0]]<=s_data; b0r[rcol[AW-1:0]]<=s_data; end
-                2'd1: begin b1l[rcol[AW-1:0]]<=s_data; b1c[rcol[AW-1:0]]<=s_data; b1r[rcol[AW-1:0]]<=s_data; end
-                default: begin b2l[rcol[AW-1:0]]<=s_data; b2c[rcol[AW-1:0]]<=s_data; b2r[rcol[AW-1:0]]<=s_data; end
+                2'd0:    b0[rcol[AW-1:0]] <= s_data;
+                2'd1:    b1[rcol[AW-1:0]] <= s_data;
+                default: b2[rcol[AW-1:0]] <= s_data;
             endcase
         end
+        // BRAM registered reads: right neighbour (or word 0 while priming)
+        if (rd_en) begin
+            q0r <= b0[a_r];
+            q1r <= b1[a_r];
+            q2r <= b2[a_r];
+        end
+        // Shift the window on each EMIT step, for column ecol:
+        //   centre = previous read (word ecol; the primed word 0 when ecol==0)
+        //   left   = previous centre (word ecol-1), or word 0 again at ecol==0
         if (pipe_adv) begin
-            q0l<=b0l[a_l]; q0c<=b0c[a_c]; q0r<=b0r[a_r];
-            q1l<=b1l[a_l]; q1c<=b1c[a_c]; q1r<=b1r[a_r];
-            q2l<=b2l[a_l]; q2c<=b2c[a_c]; q2r<=b2r[a_r];
+            q0c <= q0r;  q0l <= (ecol == 16'd0) ? q0r : q0c;
+            q1c <= q1r;  q1l <= (ecol == 16'd0) ? q1r : q1c;
+            q2c <= q2r;  q2l <= (ecol == 16'd0) ? q2r : q2c;
         end
     end
 

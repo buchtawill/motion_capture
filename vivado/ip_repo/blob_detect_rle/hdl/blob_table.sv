@@ -37,28 +37,53 @@ module blob_table #(
     localparam int BLOB_W = $clog2(MAX_BLOBS);
 
     // =========================================================================
-    // Union-find parent array (register file)
+    // Storage: every array is a RAM with ONE write port, written in its own
+    // non-reset process, so Vivado infers distributed RAM instead of dissolving
+    // it into flip-flops + wide read muxes (which was ~85% of mocap_wrapper).
+    //
+    //   desc_mem   one 160-bit descriptor word per blob ID. 1 write, 2 async
+    //              reads (port A: find_root / root_a / flat_idx, port B: root_b).
+    //   parent     union-find parent. 1 write, async reads (find walk, flatten).
+    //   rank       union-by-rank. 1 write, 2 async reads (merge).
+    //   result_ram flattened output, 1 write, 1 sync read.
+    //
+    // Only one of CLEAR / ACCUM / MERGE_UF / FLAT_EMIT is active in any cycle,
+    // so one write port per array is enough and the FSM timing is unchanged.
+    // Every descriptor read is consumed through the existing *_RD pipeline
+    // registers, exactly as before.
     // =========================================================================
-    logic [6:0] parent [0:MAX_BLOBS-1];
-    logic [3:0] rank   [0:MAX_BLOBS-1];
+    typedef struct packed {
+        logic [31:0] count;
+        logic [31:0] sum_x;
+        logic [31:0] sum_y;
+        logic [15:0] xmin;
+        logic [15:0] xmax;
+        logic [15:0] ymin;
+        logic [15:0] ymax;
+    } desc_t;
 
-    // =========================================================================
-    // Blob descriptor storage (register arrays for RMW in single cycle)
-    // =========================================================================
-    logic [31:0] blob_count_r [0:MAX_BLOBS-1];
-    logic [31:0] blob_sum_x   [0:MAX_BLOBS-1];
-    logic [31:0] blob_sum_y   [0:MAX_BLOBS-1];
-    logic [15:0] blob_xmin    [0:MAX_BLOBS-1];
-    logic [15:0] blob_xmax    [0:MAX_BLOBS-1];
-    logic [15:0] blob_ymin    [0:MAX_BLOBS-1];
-    logic [15:0] blob_ymax    [0:MAX_BLOBS-1];
+    localparam desc_t DESC_INIT = '{count: '0, sum_x: '0, sum_y: '0,
+                                    xmin: 16'hFFFF, xmax: '0, ymin: 16'hFFFF, ymax: '0};
 
-    // =========================================================================
-    // Result BRAM (written during flatten, read by register interface)
-    // =========================================================================
-    logic [159:0] result_ram [0:MAX_BLOBS-1];
+    (* ram_style = "distributed" *) desc_t      desc_mem   [0:MAX_BLOBS-1];
+    (* ram_style = "distributed" *) logic [6:0] parent     [0:MAX_BLOBS-1];
+    (* ram_style = "distributed" *) logic [3:0] rank       [0:MAX_BLOBS-1];
+    logic [159:0]                               result_ram [0:MAX_BLOBS-1];
+
+    // write ports (driven combinationally from the FSM, below)
+    logic        d_we;   logic [6:0] d_waddr;  desc_t      d_wdata;
+    logic        p_we;   logic [6:0] p_waddr;  logic [6:0] p_wdata;
+    logic        k_we;   logic [6:0] k_waddr;  logic [3:0] k_wdata;
+    logic        r_we;   logic [6:0] r_waddr;  logic [159:0] r_wdata;
+    // read addresses
+    logic [6:0]  d_raddr_a;
+    desc_t       d_rd_a, d_rd_b;
 
     always_ff @(posedge clk) begin
+        if (d_we) desc_mem[d_waddr]   <= d_wdata;
+        if (p_we) parent[p_waddr]     <= p_wdata;
+        if (k_we) rank[k_waddr]       <= k_wdata;
+        if (r_we) result_ram[r_waddr] <= r_wdata;
         result_rd_data <= result_ram[result_rd_addr];
     end
 
@@ -141,6 +166,70 @@ module blob_table #(
         run_len   = w_xe - w_xs + 16'd1;
         // (xs + xe) * run_len is always even, so >>1 is exact
         sum_x_add = (({16'h0, w_xs} + {16'h0, w_xe}) * {16'h0, run_len}) >> 1;
+    end
+
+    // =========================================================================
+    // RAM port control (one writer per state)
+    // =========================================================================
+    // Merge: the lower-rank root is re-parented under the other (ties: b under a).
+    assign d_rd_a = desc_mem[d_raddr_a];
+    assign d_rd_b = desc_mem[root_b];
+
+    wire       merge_into_b = (p_rank_a < p_rank_b);
+    wire [6:0] mrg_keep     = merge_into_b ? root_b : root_a;
+    wire [6:0] mrg_lose     = merge_into_b ? root_a : root_b;
+
+    always_comb begin
+        d_raddr_a = (state == BT_MERGE_RD) ? root_a :
+                    (state == BT_FLATTEN)  ? flat_idx[6:0] : find_root;
+
+        d_we = 1'b0; d_waddr = find_root; d_wdata = DESC_INIT;
+        p_we = 1'b0; p_waddr = clr_idx[6:0]; p_wdata = clr_idx[6:0];
+        k_we = 1'b0; k_waddr = clr_idx[6:0]; k_wdata = '0;
+        r_we = 1'b0; r_waddr = flat_out_id;
+        r_wdata = {p_flat_count, p_flat_sum_x, p_flat_sum_y,
+                   p_flat_xmin,  p_flat_xmax,  p_flat_ymin, p_flat_ymax};
+
+        case (state)
+            BT_CLEAR: begin
+                d_we = 1'b1; d_waddr = clr_idx[6:0]; d_wdata = DESC_INIT;
+                p_we = 1'b1;   // parent[i] = i
+                k_we = 1'b1;   // rank[i]   = 0
+                // (result_ram isn't cleared: blob_count bounds the valid entries)
+            end
+
+            BT_ACCUM: begin
+                d_we = 1'b1; d_waddr = find_root;
+                d_wdata.count = p_count_a + p_run_len;
+                d_wdata.sum_x = p_sum_x_a + p_sum_x_add;
+                d_wdata.sum_y = p_sum_y_a + p_sum_y_add;
+                d_wdata.xmin  = (w_xs  < p_xmin_a) ? w_xs  : p_xmin_a;
+                d_wdata.xmax  = (w_xe  > p_xmax_a) ? w_xe  : p_xmax_a;
+                d_wdata.ymin  = (w_row < p_ymin_a) ? w_row : p_ymin_a;
+                d_wdata.ymax  = (w_row > p_ymax_a) ? w_row : p_ymax_a;
+            end
+
+            // The merged-away root is NOT zeroed: flatten only emits entries
+            // with parent == self, so its stale descriptor is never read.
+            BT_MERGE_UF: if (root_a != root_b) begin
+                d_we = 1'b1; d_waddr = mrg_keep;
+                d_wdata.count = p_count_a + p_count_b;
+                d_wdata.sum_x = p_sum_x_a + p_sum_x_b;
+                d_wdata.sum_y = p_sum_y_a + p_sum_y_b;
+                d_wdata.xmin  = (p_xmin_a < p_xmin_b) ? p_xmin_a : p_xmin_b;
+                d_wdata.xmax  = (p_xmax_a > p_xmax_b) ? p_xmax_a : p_xmax_b;
+                d_wdata.ymin  = (p_ymin_a < p_ymin_b) ? p_ymin_a : p_ymin_b;
+                d_wdata.ymax  = (p_ymax_a > p_ymax_b) ? p_ymax_a : p_ymax_b;
+                p_we = 1'b1; p_waddr = mrg_lose; p_wdata = mrg_keep;
+                if (!merge_into_b && p_rank_a == p_rank_b) begin
+                    k_we = 1'b1; k_waddr = root_a; k_wdata = p_rank_a + 4'd1;
+                end
+            end
+
+            BT_FLAT_EMIT: r_we = p_flat_emit;
+
+            default: ;
+        endcase
     end
 
     // =========================================================================
@@ -254,16 +343,7 @@ module blob_table #(
                 end
 
                 BT_CLEAR: begin
-                    parent[clr_idx]       <= clr_idx[6:0];
-                    rank[clr_idx]         <= '0;
-                    blob_count_r[clr_idx] <= '0;
-                    blob_sum_x[clr_idx]   <= '0;
-                    blob_sum_y[clr_idx]   <= '0;
-                    blob_xmin[clr_idx]    <= 16'hFFFF;
-                    blob_xmax[clr_idx]    <= '0;
-                    blob_ymin[clr_idx]    <= 16'hFFFF;
-                    blob_ymax[clr_idx]    <= '0;
-                    result_ram[clr_idx]   <= '0;
+                    // (RAM init writes come from the port-control block above)
                     clr_idx <= clr_idx + 8'd1;
                 end
 
@@ -302,30 +382,21 @@ module blob_table #(
                 // Pipeline stage 1: latch the descriptor at find_root (isolates the
                 // 64:1 read-mux from the accumulate + write-back).
                 BT_ACCUM_RD: begin
-                    p_count_a   <= blob_count_r[find_root];
-                    p_sum_x_a   <= blob_sum_x[find_root];
-                    p_sum_y_a   <= blob_sum_y[find_root];
-                    p_xmin_a    <= blob_xmin[find_root];
-                    p_xmax_a    <= blob_xmax[find_root];
-                    p_ymin_a    <= blob_ymin[find_root];
-                    p_ymax_a    <= blob_ymax[find_root];
+                    p_count_a   <= d_rd_a.count;    // d_raddr_a == find_root
+                    p_sum_x_a   <= d_rd_a.sum_x;
+                    p_sum_y_a   <= d_rd_a.sum_y;
+                    p_xmin_a    <= d_rd_a.xmin;
+                    p_xmax_a    <= d_rd_a.xmax;
+                    p_ymin_a    <= d_rd_a.ymin;
+                    p_ymax_a    <= d_rd_a.ymax;
                     // Register the DSP products here (own cycle), off critical path.
                     p_sum_x_add <= sum_x_add;
                     p_sum_y_add <= {16'h0, w_row} * {16'h0, run_len};
                     p_run_len   <= {16'h0, run_len};
                 end
 
-                // Pipeline stage 2: accumulate onto the latched values, write back.
-                // All operands here are registered -> clean 32-bit adds, no DSP.
-                BT_ACCUM: begin
-                    blob_count_r[find_root] <= p_count_a + p_run_len;
-                    blob_sum_x[find_root]   <= p_sum_x_a + p_sum_x_add;
-                    blob_sum_y[find_root]   <= p_sum_y_a + p_sum_y_add;
-                    if (w_xs  < p_xmin_a) blob_xmin[find_root] <= w_xs;
-                    if (w_xe  > p_xmax_a) blob_xmax[find_root] <= w_xe;
-                    if (w_row < p_ymin_a) blob_ymin[find_root] <= w_row;
-                    if (w_row > p_ymax_a) blob_ymax[find_root] <= w_row;
-                end
+                // Pipeline stage 2 (BT_ACCUM): accumulate onto the latched values
+                // and write back -- all in the port-control block (desc_mem write).
 
                 BT_DO_MERGE: begin
                     find_x    <= mrg_a;
@@ -356,87 +427,47 @@ module blob_table #(
                 // Pipeline stage 1: latch both roots' descriptors + ranks (two
                 // parallel 64:1 read-muxes, isolated from the merge arithmetic).
                 BT_MERGE_RD: begin
-                    p_count_a <= blob_count_r[root_a];
-                    p_sum_x_a <= blob_sum_x[root_a];
-                    p_sum_y_a <= blob_sum_y[root_a];
-                    p_xmin_a  <= blob_xmin[root_a];
-                    p_xmax_a  <= blob_xmax[root_a];
-                    p_ymin_a  <= blob_ymin[root_a];
-                    p_ymax_a  <= blob_ymax[root_a];
+                    p_count_a <= d_rd_a.count;      // d_raddr_a == root_a
+                    p_sum_x_a <= d_rd_a.sum_x;
+                    p_sum_y_a <= d_rd_a.sum_y;
+                    p_xmin_a  <= d_rd_a.xmin;
+                    p_xmax_a  <= d_rd_a.xmax;
+                    p_ymin_a  <= d_rd_a.ymin;
+                    p_ymax_a  <= d_rd_a.ymax;
                     p_rank_a  <= rank[root_a];
-                    p_count_b <= blob_count_r[root_b];
-                    p_sum_x_b <= blob_sum_x[root_b];
-                    p_sum_y_b <= blob_sum_y[root_b];
-                    p_xmin_b  <= blob_xmin[root_b];
-                    p_xmax_b  <= blob_xmax[root_b];
-                    p_ymin_b  <= blob_ymin[root_b];
-                    p_ymax_b  <= blob_ymax[root_b];
+                    p_count_b <= d_rd_b.count;      // port B == root_b
+                    p_sum_x_b <= d_rd_b.sum_x;
+                    p_sum_y_b <= d_rd_b.sum_y;
+                    p_xmin_b  <= d_rd_b.xmin;
+                    p_xmax_b  <= d_rd_b.xmax;
+                    p_ymin_b  <= d_rd_b.ymin;
+                    p_ymax_b  <= d_rd_b.ymax;
                     p_rank_b  <= rank[root_b];
                 end
 
-                // Pipeline stage 2: union-by-rank on the latched descriptors,
-                // write back to the surviving root (no read-mux on this path).
-                BT_MERGE_UF: begin
-                    if (root_a != root_b) begin
-                        // Union by rank
-                        if (p_rank_a < p_rank_b) begin
-                            parent[root_a] <= root_b;
-                            // Merge descriptors into root_b
-                            blob_count_r[root_b] <= p_count_b + p_count_a;
-                            blob_sum_x[root_b]   <= p_sum_x_b + p_sum_x_a;
-                            blob_sum_y[root_b]   <= p_sum_y_b + p_sum_y_a;
-                            if (p_xmin_a < p_xmin_b) blob_xmin[root_b] <= p_xmin_a;
-                            if (p_xmax_a > p_xmax_b) blob_xmax[root_b] <= p_xmax_a;
-                            if (p_ymin_a < p_ymin_b) blob_ymin[root_b] <= p_ymin_a;
-                            if (p_ymax_a > p_ymax_b) blob_ymax[root_b] <= p_ymax_a;
-                            // Clear merged source
-                            blob_count_r[root_a] <= '0;
-                            blob_sum_x[root_a]   <= '0;
-                            blob_sum_y[root_a]   <= '0;
-                        end else begin
-                            parent[root_b] <= root_a;
-                            blob_count_r[root_a] <= p_count_a + p_count_b;
-                            blob_sum_x[root_a]   <= p_sum_x_a + p_sum_x_b;
-                            blob_sum_y[root_a]   <= p_sum_y_a + p_sum_y_b;
-                            if (p_xmin_b < p_xmin_a) blob_xmin[root_a] <= p_xmin_b;
-                            if (p_xmax_b > p_xmax_a) blob_xmax[root_a] <= p_xmax_b;
-                            if (p_ymin_b < p_ymin_a) blob_ymin[root_a] <= p_ymin_b;
-                            if (p_ymax_b > p_ymax_a) blob_ymax[root_a] <= p_ymax_b;
-                            blob_count_r[root_b] <= '0;
-                            blob_sum_x[root_b]   <= '0;
-                            blob_sum_y[root_b]   <= '0;
-                            if (p_rank_a == p_rank_b)
-                                rank[root_a] <= p_rank_a + 4'd1;
-                        end
-                    end
-                end
+                // Pipeline stage 2 (BT_MERGE_UF): union-by-rank on the latched
+                // descriptors -- desc/parent/rank writes in the port-control block.
 
                 // Pipeline stage 1: latch the descriptor at flat_idx and whether
-                // it is a root-with-data (isolates the 8x 64:1 read-mux cone from
-                // the 160-bit result_ram write in BT_FLAT_EMIT). No increment here.
+                // it is a root-with-data. No increment here.
                 BT_FLATTEN: begin
                     if (flat_idx < 8'(MAX_BLOBS)) begin
                         p_flat_emit  <= (parent[flat_idx[6:0]] == flat_idx[6:0]) &&
-                                        (blob_count_r[flat_idx[6:0]] != 32'h0);
-                        p_flat_count <= blob_count_r[flat_idx[6:0]];
-                        p_flat_sum_x <= blob_sum_x[flat_idx[6:0]];
-                        p_flat_sum_y <= blob_sum_y[flat_idx[6:0]];
-                        p_flat_xmin  <= blob_xmin[flat_idx[6:0]];
-                        p_flat_xmax  <= blob_xmax[flat_idx[6:0]];
-                        p_flat_ymin  <= blob_ymin[flat_idx[6:0]];
-                        p_flat_ymax  <= blob_ymax[flat_idx[6:0]];
+                                        (d_rd_a.count != 32'h0);   // d_raddr_a == flat_idx
+                        p_flat_count <= d_rd_a.count;
+                        p_flat_sum_x <= d_rd_a.sum_x;
+                        p_flat_sum_y <= d_rd_a.sum_y;
+                        p_flat_xmin  <= d_rd_a.xmin;
+                        p_flat_xmax  <= d_rd_a.xmax;
+                        p_flat_ymin  <= d_rd_a.ymin;
+                        p_flat_ymax  <= d_rd_a.ymax;
                     end
                 end
 
-                // Pipeline stage 2: emit the latched root descriptor to result BRAM.
+                // Pipeline stage 2: emit the latched root descriptor (result_ram
+                // write in the port-control block).
                 BT_FLAT_EMIT: begin
-                    if (p_flat_emit) begin
-                        result_ram[flat_out_id] <= {
-                            p_flat_count, p_flat_sum_x, p_flat_sum_y,
-                            p_flat_xmin,  p_flat_xmax,  p_flat_ymin, p_flat_ymax
-                        };
-                        flat_out_id <= flat_out_id + 7'd1;
-                    end
+                    if (p_flat_emit) flat_out_id <= flat_out_id + 7'd1;
                     flat_idx <= flat_idx + 8'd1;
                 end
 
