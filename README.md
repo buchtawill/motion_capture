@@ -90,7 +90,6 @@ motion_capture/
 │   ├── kv260_ov9281/              # KV260 + OV9281 Vivado project
 │   │   ├── src/hdl/               # Custom HDL (ISP, stream_fifo)
 │   │   ├── src/hdl/isp/           # ISP statistics block (histogram, counters)
-│   │   └── src/sim/               # Testbenches (tb_isp_math, tb_isp_histogram, etc.)
 │   ├── zybo_ov9281/               # Zybo + OV9281 Vivado project
 │   ├── zybo_ov5640/               # Zybo + OV5640 Vivado project
 │   └── ip_repo/
@@ -157,14 +156,11 @@ Experimental grid-based spatial hashing blob detector. Evaluated as sub-par comp
 
 Testbenches use Xilinx xsim (xvlog/xelab/xsim). Each IP and the ISP block have their own `sim/` directory with a Makefile.
 
-### ISP testbenches (`vivado/kv260_ov9281/src/sim/`)
+### Shared-block unit tests
 
 ```bash
-cd vivado/kv260_ov9281/src/sim
-make sim TB=tb_isp_math        # Full integration test (registers + histogram + FSM)
-make sim TB=tb_isp_histogram   # Histogram unit test (256-bin, write hazard, scrub, random stress)
-make sim TB=tb_stream_fifo     # FIFO unit test (fill/drain, boundaries, backpressure)
-make sim TB=tb_frame_rate      # Legacy FPS counter test
+make -C vivado/ip_repo/isp/sim      # isp_histogram (256-bin, write hazard, scrub, RAM read port, random stress)
+make -C vivado/ip_repo/common/sim   # stream_fifo (fill/drain, boundaries, backpressure)
 ```
 
 ### Blob detection testbenches

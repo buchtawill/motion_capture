@@ -2,6 +2,20 @@
 
 Backlog of deferred work. Add new items at the top; move to a PLAN_*.md once work starts.
 
+## Experiment: boot without a bitstream in BOOT.BIN
+
+**Added:** 2026-12-30.
+
+`linux/kv260_ov9281_plnx/Makefile` `package` puts `--fpga system_wrapper.bit` (the mocap bitstream) into
+BOOT.BIN, so the FSBL programs the PL at power-on. Every bitstream is (re)loaded at runtime anyway by
+`apply_camera_overlay.sh` (`fpgautil -b ... -o ...`), and the boot device tree does not include `pl.dtsi`, so
+the boot-time PL should not be needed.
+
+**Try:** package BOOT.BIN without `--fpga`, boot, confirm Linux comes up and both the mocap and img_diff
+bitstream + overlay pairs load and run. **Watch for:** PL clocks / resets / AFI state at boot, and anything
+in the base tree that touches PL addresses. **Payoff:** BOOT.BIN no longer tied to one PL design (no repack
+after a mocap bitstream change).
+
 ## mocap_wrapper accuracy / false-positive improvements + register architecture fixes
 
 **Source:** RTL review of `vivado/ip_repo/mocap` (2026-12-27), done after the area optimization

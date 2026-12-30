@@ -96,35 +96,15 @@ The ARM application:
 
 ### Simulation / Testbenches
 
-All testbenches live in `vivado/kv260_ov9281/src/sim/` and share a single Makefile.
-Requires Vivado (xvlog/xelab/xsim) on PATH.
-
-```bash
-cd vivado/kv260_ov9281/src/sim
-
-# Compile + run (default TB: tb_isp_histogram), produce FST waveform
-make sim [TB=<testbench>]
-
-# Compile only / run only
-make compile [TB=<testbench>]
-make sim_fst [TB=<testbench>]
-
-# Open waveform in Vivado GUI
-make sim_wdb [TB=<testbench>]
-
-# Clean
-make clean        # remove sim_out/
-make cleanall     # same (alias)
-```
-
-Waveforms are written to `sim_out/<TB>/waves.vcd` (converted to `<TB>.fst`).
+Unit tests for shared blocks live next to their RTL: `vivado/ip_repo/isp/sim/` (`tb_isp_histogram`)
+and `vivado/ip_repo/common/sim/` (`tb_stream_fifo`); run `make` in either (sources
+`tools/xilinx_env.sh`, prints a PASS/FAIL summary; `make waves` writes a .wdb). Each IP
+(`mocap`, `blob_detect_rle`, `gfi`, ...) has its own `sim/`.
 
 | Testbench | DUT(s) | What it covers |
 |---|---|---|
 | `tb_isp_histogram` | `isp_histogram.sv` + `stream_fifo.sv` | 256-bin histogram: counting correctness, write-hazard, RAM scrub, full-image stream, RAM read-port (frontdoor), randomized 100-iteration stress |
 | `tb_stream_fifo` | `stream_fifo.sv` | Fill/drain order, full/empty boundaries, backpressure |
-| `tb_isp_math` | `isp_math_wrapper.v` + `isp_math_top.sv` | AXI-Lite register reads (HRES, VRES reset defaults) |
-| `tb_frame_rate` | `isp_wrapper.v` | FPS measurement, mid-count reset and disable |
 
 **`tb_isp_histogram` verification strategy**
 

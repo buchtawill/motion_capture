@@ -168,7 +168,7 @@ for app in "${APP_LIST[@]}"; do
     log "building $app"
     bdir="$TMP/cross-build/$app"
     rm -rf "$bdir"; mkdir -p "$bdir"
-    cp -a "$src/." "$bdir/"           # build out-of-tree; keep source dir clean
+    cp -aL "$src/." "$bdir/"          # build out-of-tree; -L: recipes may symlink shared sources
 
     if make -C "$bdir" clean >/dev/null 2>&1 && make -C "$bdir"; then
         # binary is named after the recipe (APP = <app> in every Makefile)

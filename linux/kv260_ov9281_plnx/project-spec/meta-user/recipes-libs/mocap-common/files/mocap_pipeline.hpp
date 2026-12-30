@@ -36,6 +36,7 @@
 #include <unistd.h>
 
 #include <mocap/mocap_regs.h>
+#include <mocap/uio.hpp>
 
 namespace mocap {
 
@@ -53,30 +54,16 @@ public:
     // --- Factory methods ----------------------------------------------------
 
     static std::unique_ptr<MocapPipeline> open(const std::string &uio_path) {
-        int fd = ::open(uio_path.c_str(), O_RDWR | O_SYNC);
-        if (fd == -1) {
-            std::cerr << "MocapPipeline: cannot open " << uio_path << ": "
-                      << strerror(errno) << "\n";
+        Uio uio;
+        if (!uio.open(uio_path, kMapSize, "MocapPipeline"))
             return nullptr;
-        }
-        void *map = mmap(nullptr, kMapSize, PROT_READ | PROT_WRITE, MAP_SHARED,
-                         fd, 0);
-        if (map == MAP_FAILED) {
-            std::cerr << "MocapPipeline: mmap failed: " << strerror(errno)
-                      << "\n";
-            ::close(fd);
-            return nullptr;
-        }
         std::cout << "MocapPipeline: opened " << uio_path << "\n";
-        auto p = std::unique_ptr<MocapPipeline>(
-            new MocapPipeline(fd, static_cast<volatile mocap_regs_t *>(map)));
-        p->uio_dev_path_ = uio_path;
-        return p;
+        return std::unique_ptr<MocapPipeline>(new MocapPipeline(std::move(uio)));
     }
 
     static std::unique_ptr<MocapPipeline> discover(
         const std::string &name_substr = "mocap_wrapper") {
-        std::string path = find_uio_device(name_substr);
+        std::string path = Uio::find(name_substr);
         if (path.empty()) {
             std::cerr << "MocapPipeline: no UIO device matching '" << name_substr
                       << "'\n";
@@ -87,39 +74,19 @@ public:
 
     // --- Lifecycle ----------------------------------------------------------
 
-    ~MocapPipeline() {
-        if (regs_)
-            munmap(const_cast<mocap_regs_t *>(regs_), kMapSize);
-        if (fd_ != -1)
-            ::close(fd_);
-    }
+    ~MocapPipeline() = default;
 
     MocapPipeline(const MocapPipeline &) = delete;
     MocapPipeline &operator=(const MocapPipeline &) = delete;
 
-    MocapPipeline(MocapPipeline &&o) noexcept
-        : fd_(o.fd_), regs_(o.regs_), ctrl_shadow_(o.ctrl_shadow_) {
-        o.fd_ = -1;
-        o.regs_ = nullptr;
-    }
-    MocapPipeline &operator=(MocapPipeline &&o) noexcept {
-        if (this != &o) {
-            if (regs_)
-                munmap(const_cast<mocap_regs_t *>(regs_), kMapSize);
-            if (fd_ != -1)
-                ::close(fd_);
-            fd_ = o.fd_;
-            regs_ = o.regs_;
-            ctrl_shadow_ = o.ctrl_shadow_;
-            o.fd_ = -1;
-            o.regs_ = nullptr;
-        }
-        return *this;
-    }
+    MocapPipeline(MocapPipeline &&o) noexcept = default;
+    MocapPipeline &operator=(MocapPipeline &&o) noexcept = default;
 
     // Borrowed register view for collaborators (e.g. BlobDetector). The
     // MocapPipeline retains ownership of the mapping for its whole lifetime.
-    volatile mocap_regs_t *regs() const { return regs_; }
+    volatile mocap_regs_t *regs() const {
+        return static_cast<volatile mocap_regs_t *>(uio_.map());
+    }
 
     // --- Configuration / control --------------------------------------------
 
@@ -264,13 +231,13 @@ public:
             return true;
 
         uint32_t reenable = 1;
-        if (::write(fd_, &reenable, sizeof(reenable)) ==
+        if (::write(uio_.fd(), &reenable, sizeof(reenable)) ==
             static_cast<ssize_t>(sizeof(reenable))) {
-            pollfd pfd{fd_, POLLIN, 0};
+            pollfd pfd{uio_.fd(), POLLIN, 0};
             int ret = ::poll(&pfd, 1, timeout_ms);
             if (ret > 0) {
                 uint32_t count;
-                ::read(fd_, &count, sizeof(count));
+                ::read(uio_.fd(), &count, sizeof(count));
                 return frame_done_pending();
             }
             return frame_done_pending();
@@ -295,20 +262,20 @@ public:
     // to the poll set with POLLIN. Sequence: arm_irq() once up front; when poll
     // reports POLLIN, drain_irq() to consume the event, then read blobs, ack(),
     // and arm_irq() again to re-enable the next frame-done interrupt.
-    int uio_fd() const { return fd_; }
+    int uio_fd() const { return uio_.fd(); }
 
     // The /dev/uioN path this pipeline was opened on. Useful to a supervisor that
     // wants to correlate hardware progress against the UIO interrupt count in
     // /proc/interrupts (resolve the label via /sys/class/uio/uioN/device).
-    const std::string &uio_dev_path() const { return uio_dev_path_; }
+    const std::string &uio_dev_path() const { return uio_.path(); }
     bool arm_irq() {
         uint32_t one = 1;
-        return ::write(fd_, &one, sizeof(one)) ==
+        return ::write(uio_.fd(), &one, sizeof(one)) ==
                static_cast<ssize_t>(sizeof(one));
     }
     void drain_irq() {
         uint32_t count;
-        ssize_t n = ::read(fd_, &count, sizeof(count));
+        ssize_t n = ::read(uio_.fd(), &count, sizeof(count));
         (void)n;
     }
 
@@ -349,7 +316,7 @@ public:
 
 private:
     static constexpr size_t kMapSize = 0x1000;
-    int fd_ = -1;
+    Uio uio_;
     volatile mocap_regs_t *regs_ = nullptr;
     // Shadow of the sticky CTRL settings so a settings change never needs a
     // read of the (volatile) register, and pulses (in CMD) never touch it.
@@ -358,9 +325,9 @@ private:
                             (MOCAP_REGS__CTRL_REG__THRESHOLD_reset
                              << MOCAP_REGS__CTRL_REG__THRESHOLD_bp);
 
-    std::string uio_dev_path_;
-
-    MocapPipeline(int fd, volatile mocap_regs_t *regs) : fd_(fd), regs_(regs) {}
+    explicit MocapPipeline(Uio &&uio)
+        : uio_(std::move(uio)),
+          regs_(static_cast<volatile mocap_regs_t *>(uio_.map())) {}
 
     void set_hist_autoinc(bool enable) {
         if (enable)
@@ -371,34 +338,6 @@ private:
     }
 
     void pulse_cmd(uint32_t pulse_bm) { regs_->CMD = pulse_bm; }
-
-    static std::string find_uio_device(const std::string &name_substr) {
-        DIR *d = opendir("/sys/class/uio");
-        if (!d)
-            return {};
-        for (dirent *de = readdir(d); de; de = readdir(d)) {
-            if (de->d_name[0] == '.')
-                continue;
-            std::string npath =
-                "/sys/class/uio/" + std::string(de->d_name) + "/name";
-            int nfd = ::open(npath.c_str(), O_RDONLY);
-            if (nfd == -1)
-                continue;
-            char buf[256] = {};
-            ssize_t n = ::read(nfd, buf, sizeof(buf) - 1);
-            ::close(nfd);
-            if (n > 0) {
-                if (buf[n - 1] == '\n')
-                    buf[n - 1] = '\0';
-                if (std::string(buf).find(name_substr) != std::string::npos) {
-                    closedir(d);
-                    return "/dev/" + std::string(de->d_name);
-                }
-            }
-        }
-        closedir(d);
-        return {};
-    }
 };
 
 }  // namespace mocap

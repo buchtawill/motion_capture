@@ -21,6 +21,9 @@ SRC_URI = "file://argparse.hpp \
            file://mocap_regs.h \
            file://mocap_pipeline.hpp \
            file://blob_detect.hpp \
+           file://uio.hpp \
+           file://img_diff_regs.h \
+           file://img_diff.hpp \
           "
 
 S = "${WORKDIR}"
@@ -36,6 +39,9 @@ do_install() {
 	install -m 0644 ${S}/mocap_regs.h ${D}${includedir}/mocap/
 	install -m 0644 ${S}/mocap_pipeline.hpp ${D}${includedir}/mocap/
 	install -m 0644 ${S}/blob_detect.hpp ${D}${includedir}/mocap/
+	install -m 0644 ${S}/uio.hpp ${D}${includedir}/mocap/
+	install -m 0644 ${S}/img_diff_regs.h ${D}${includedir}/mocap/
+	install -m 0644 ${S}/img_diff.hpp ${D}${includedir}/mocap/
 }
 
 # Header-only: the staged headers belong in the -dev package, and the main

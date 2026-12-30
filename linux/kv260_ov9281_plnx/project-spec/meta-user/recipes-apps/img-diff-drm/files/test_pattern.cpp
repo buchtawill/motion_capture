@@ -1,0 +1,1 @@
+../../mocap-hdmi-drm/files/test_pattern.cpp
