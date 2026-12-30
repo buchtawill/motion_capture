@@ -17,18 +17,19 @@ BIT      := $(PROJ_DIR)/$(PROJ_DIR).bit
 BIF      := $(PROJ_DIR)/fpgautil.bif
 
 all:
-	@echo "full:      clean + proj + bitstream + bit-bin (clean build from source)"
+	@echo "full:      clean + proj + bitstream (clean build from source)"
 	@echo "proj:      wipe + recreate the project from src/"
-	@echo "bitstream: synthesis, implementation, bitstream, .xsa (creates project if missing)"
-	@echo "bit-bin:   .bit.bin for fpgautil -b on KV260 (existing bitstream)"
+	@echo "bitstream: synthesis, implementation, bitstream, .xsa, .bit.bin (creates project if missing)"
+	@echo "bit-bin:   only redo the .bit.bin for fpgautil -b from the existing bitstream"
 	@echo "gui:       open the existing project in the Vivado GUI"
 	@echo "clean:     remove the project and logs/"
 	@echo "Vivado logs: logs/<target>.log"
 
 clean:
 	rm -rf $(LOG_DIR)
-	rm -f vivado*.jou vivado*.log   # strays from runs outside make
+	rm -f vivado*.jou vivado*.log vivado_pid*.str   # strays from runs outside make
 	rm -rf .Xil NA $(PROJ_DIR)
+
 
 proj: clean
 	mkdir -p $(LOG_DIR)
@@ -39,8 +40,10 @@ proj: clean
 $(PROJ_DIR): | $(LOG_DIR)
 	$(call vivado_batch,proj,create_proj.tcl)
 
+# Always also writes the .bit.bin, so the two can never be out of step.
 bitstream: | $(PROJ_DIR) $(LOG_DIR)
 	$(call vivado_batch,bitstream,export_bitstream.tcl)
+	$(MAKE) bit-bin
 
 bit-bin:
 	@test -f $(BIT) || { echo "No bitstream at $(BIT) -- run 'make bitstream' first."; exit 1; }
@@ -53,7 +56,6 @@ bit-bin:
 full:
 	$(MAKE) proj
 	$(MAKE) bitstream
-	$(MAKE) bit-bin
 
 gui: | $(LOG_DIR)
 	$(VIVADO) -log $(LOG_DIR)/gui.log -journal $(LOG_DIR)/gui.jou $(PROJ_DIR)/$(PROJ_DIR).xpr &
