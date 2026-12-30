@@ -227,9 +227,21 @@ package tb_pkg;
         virtual axis_if  vif;
         virtual probe_if p;
         int min_gap = 4;    // MIPI cadence: isp_histogram drains 1 px/clk -> >= 4 clk/beat
-        int jitter  = 2;    // + $urandom_range(0, jitter)
+        int jitter  = 2;    // + 0..jitter extra cycles per beat
+        // Jitter comes from a TB-owned xorshift seeded only by +SEED, NOT $urandom:
+        // xsim's per-thread RNG seeding also depends on the design's process layout,
+        // so with $urandom the same seed gave different stimulus timing after an
+        // RTL change, and SIM TIME couldn't prove a refactor is cycle-identical.
+        int unsigned rng = 32'h1234_5678;
 
         function new(virtual axis_if v, virtual probe_if pr); vif = v; p = pr; endfunction
+
+        function void seed(int unsigned s); rng = (s == 0) ? 32'h1234_5678 : s; endfunction
+
+        function int unsigned next_rand();
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            return rng;
+        endfunction
 
         function void idle();
             vif.s_tvalid = 1'b0; vif.s_tlast = 1'b0; vif.s_tuser = 1'b0;
@@ -247,7 +259,7 @@ package tb_pkg;
             vif.s_tdata  <= '0;
             vif.s_tuser  <= '0;
             vif.s_tlast  <= 1'b0;
-            gap = min_gap + $urandom_range(0, jitter);
+            gap = min_gap + int'(next_rand() % (jitter + 1));
             repeat (gap) @(posedge vif.clk);
         endtask
 

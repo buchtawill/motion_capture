@@ -18,10 +18,23 @@ sweep that includes the **shipped 32/32 config**.
 ## Status (2026-12-27)
 
 Phases 0–2 done, Phase 3 partly (SVA + known-bug tests; random frames / coverage / soak still open).
-Old TB removed. `make sweep` + `make regress TOP=wrapper` green except tracked XFAILs (`scripts/xfail.txt`):
-lost_merge, last_row (incl. phantom into next frame), last_beat, blob_overflow, and **fifo_ovfl — new,
-fails at the shipped 32/32 only** (blob path stays column-shifted after overload; passes at 64/64).
-`make synth` (scripts/ooc_synth.tcl) written but not yet run.
+Old TB removed. All 5 bugs the new tests exposed are fixed in RTL (lost_merge, last_row, last_beat,
+blob_overflow, fifo_ovfl/GFI clear); `make sweep` + `make regress TOP=wrapper` fully green, xfail list empty.
+`make synth` 32/32: 26,116 LUT / 19,242 FF, OOC WNS +1.579 ns. **blob_table = 22,110 LUT (85%)** -- the
+utilization target, not row_merger (518 LUT).
+
+## Area optimization (2026-12-27), 32/32 OOC, each step cycle-identical (seed-1 SIM TIME) + sweep green
+(full write-up, root causes and RTL rules: `AAR_mocap_area_optimization.md`)
+
+| Step | Change | LUT | FF | RAMB18 | WNS |
+|---|---|---|---|---|---|
+| start | (after bug fixes) | 26,116 | 19,242 | 11 | +1.579 |
+| 1 | stream_fifo mem out of async-reset process -> LUTRAM | 25,128 | 15,752 | 11 | +1.579 |
+| 2 | blob_table: single-write desc/parent/rank/result RAMs | 3,921 | 4,895 | 11 | +1.579 |
+| 3 | row_merger: bank-swapped run buffer -> LUTRAM | 3,555 | 2,474 | 11 | +1.579 |
+| 4 | gfi: 1 BRAM per line buffer + sliding window | 3,550 | 2,594 | 5 | +1.579 |
+
+Stimulus jitter now uses a TB-owned xorshift (seeded by +SEED) so SIM TIME is comparable across RTL changes.
 
 ## Problems with the old TB
 

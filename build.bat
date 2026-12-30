@@ -1,6 +1,6 @@
 @echo off
 rem Windows mirror of the top-level Makefile (KV260 / OV9281).
-rem Usage: build.bat [all|vivado|vitis|linux|hw|full|clean]
+rem Usage: build.bat [all|proj|gui|vivado|vitis|linux|hw|full|clean]
 rem
 rem Override install location with env vars, e.g.
 rem   set XILINX_ROOT=D:\Xilinx ^& set XILINX_VERSION=2024.1 ^& build.bat vivado
@@ -19,6 +19,8 @@ set "TARGET=%~1"
 if "%TARGET%"=="" set "TARGET=all"
 
 if /i "%TARGET%"=="all"    goto :all
+if /i "%TARGET%"=="proj"   goto :proj
+if /i "%TARGET%"=="gui"    goto :gui
 if /i "%TARGET%"=="vivado" goto :vivado
 if /i "%TARGET%"=="vitis"  goto :vitis
 if /i "%TARGET%"=="linux"  goto :linux
@@ -30,6 +32,8 @@ goto :all_err
 
 :all
 echo Available targets:
+echo   proj       - clean + create the Vivado project only (no synthesis)
+echo   gui        - open the existing project in the Vivado GUI
 echo   vivado     - clean + create project + bitstream + bit-bin
 echo   vitis      - clean + build_all   (requires make; see note in :vitis)
 echo   linux      - NOT SUPPORTED on Windows (PetaLinux is Linux-only)
@@ -59,11 +63,32 @@ if not exist "%XILINX_ROOT%\Vitis\%XILINX_VERSION%\settings64.bat" (
 call "%XILINX_ROOT%\Vitis\%XILINX_VERSION%\settings64.bat" >nul
 exit /b 0
 
+:proj
+call :load_env || exit /b 1
+pushd "%VIVADO_DIR%" || exit /b 1
+call :viv_clean || goto :viv_fail
+echo === create project ===
+call vivado -mode batch -source create_proj.tcl || goto :viv_fail
+popd
+echo Created %VIVADO_DIR%\%PROJ%\%PROJ%.xpr
+exit /b 0
+
+:gui
+call :load_env || exit /b 1
+if not exist "%VIVADO_DIR%\%PROJ%\%PROJ%.xpr" (
+    echo build.bat: no project yet, run "build.bat proj" first 1>&2
+    exit /b 1
+)
+pushd "%VIVADO_DIR%"
+start "" vivado "%PROJ%\%PROJ%.xpr"
+popd
+exit /b 0
+
 :vivado
 call :load_env || exit /b 1
 call :load_vitis || exit /b 1
 pushd "%VIVADO_DIR%" || exit /b 1
-call :viv_clean
+call :viv_clean || goto :viv_fail
 echo === create project ===
 call vivado -mode batch -source create_proj.tcl || goto :viv_fail
 echo === bitstream ===
@@ -91,6 +116,10 @@ del /q vivado*.jou vivado*.log 2>nul
 if exist .Xil rmdir /s /q .Xil
 if exist NA rmdir /s /q NA
 if exist "%PROJ%" rmdir /s /q "%PROJ%"
+if exist "%PROJ%" (
+    echo build.bat: could not delete %PROJ% -- close Vivado / anything holding files in it, then retry 1>&2
+    exit /b 1
+)
 exit /b 0
 
 :vitis

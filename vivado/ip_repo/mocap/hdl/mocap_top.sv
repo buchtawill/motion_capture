@@ -252,6 +252,7 @@ module mocap_top #(
     gfi #(.MAX_WIDTH(2048)) u_gfi (
         .clk      (aclk),
         .rst_n    (aresetn),
+        .clear    (re_clear),   // drop any half-processed row of a cut-short frame
         .enable   (hwif_out.CTRL.GFI_ENABLE.value),
         .strength (hwif_out.CTRL.GFI_STRENGTH.value),
         .hres     (hres),
@@ -306,6 +307,7 @@ module mocap_top #(
     logic        rm_merge_valid, rm_merge_ready;
     logic [6:0]  rm_merge_a, rm_merge_b;
     logic        rm_overflow;
+    logic        rm_idle;
 
     row_merger #(
         .MAX_BLOBS        (MAX_BLOBS),
@@ -332,7 +334,8 @@ module mocap_top #(
         .merge_a   (rm_merge_a),
         .merge_b   (rm_merge_b),
         .merge_ready (rm_merge_ready),
-        .overflow  (rm_overflow)
+        .overflow  (rm_overflow),
+        .idle      (rm_idle)
     );
 
     logic        bt_clear, bt_flatten_start, bt_flatten_done, bt_clearing;
@@ -518,7 +521,13 @@ module mocap_top #(
     // quiesces to BT_READY. Safe against re-flatten: BT_DONE -> BT_IDLE, and
     // BT_IDLE ignores flatten_start (only `clear` leaves it), by which point FC
     // has left FINALIZE and dropped the level anyway.
-    assign bt_flatten_start = (fc_state == FC_FINALIZE);
+    //
+    // Also gated on the upstream blob pipeline being EMPTY: re_frame_done fires
+    // right after the last beat, while that beat's runs are still in
+    // run_extractor's output buffer or mid-scan in row_merger. blob_table, idle
+    // in BT_READY at that instant, would take flatten first and the frame's last
+    // runs would be lost (and leak into the next frame as phantoms).
+    assign bt_flatten_start = (fc_state == FC_FINALIZE) && !re_run_valid && rm_idle;
 
     // =========================================================================
     // Blob capture window (SOF-aligned, exactly one frame).

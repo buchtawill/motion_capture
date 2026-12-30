@@ -5,6 +5,8 @@
 #   make test TEST=all               every test in one simulation
 #   make regress [JOBS=4]            every test as its own sim, in parallel, fresh seeds; summary table,
 #                                    non-zero exit on any FAIL that isn't XFAIL (scripts/regress.sh)
+#                                    REGRESS_SEED=n: one fixed seed for all tests (cycle-exact SIM TIME
+#                                    comparison across RTL changes)
 #   make sweep [JOBS=4]              regress at every SWEEP config (MAX_BLOBS/MAX_RUNS_PER_ROW pairs)
 #   make tests                       list the tests
 #   make waves TEST=<name> [SEED=n]  rerun one test with full debug, writes build/run/.../waves.wdb
@@ -149,7 +151,7 @@ waves: stim compile
 	@echo "waves: $(RUN_DIR)/waves.wdb  (open with: xsim -gui $(RUN_DIR)/waves.wdb)"
 
 regress: stim compile
-	@bash scripts/regress.sh "$(MAKE)" "$(JOBS)" "$(TOP)" "$(MAX_BLOBS)" "$(MAX_RUNS_PER_ROW)" $(TESTS)
+	@REGRESS_SEED=$(REGRESS_SEED) bash scripts/regress.sh "$(MAKE)" "$(JOBS)" "$(TOP)" "$(MAX_BLOBS)" "$(MAX_RUNS_PER_ROW)" $(TESTS)
 
 sweep:
 	@rc=0; for c in $(SWEEP); do \
@@ -158,7 +160,7 @@ sweep:
 
 # ---- OOC synthesis ----------------------------------------------------------
 synth:
-	@mkdir -p build/synth_$(CFG)
+	@mkdir -p build/synth_$(CFG) && rm -f build/synth_$(CFG)/*.rpt   # a failed run must not leave old reports
 	cd build/synth_$(CFG) && $(VIVADO) -mode batch -nojournal -nolog -source $(SIM_DIR)/scripts/ooc_synth.tcl \
 		-tclargs $(MAX_BLOBS) $(MAX_RUNS_PER_ROW) $(IP_DIR)
 	@grep -E "^\| *(mocap_wrapper|u_mocap_top|u_|  )" build/synth_$(CFG)/util_hier.rpt | head -30

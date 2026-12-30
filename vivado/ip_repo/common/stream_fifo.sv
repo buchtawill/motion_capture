@@ -47,16 +47,22 @@ module stream_fifo #(
     assign m_data  = m_valid ? mem[rd_ptr] : '0;
     assign empty   = (count == '0);
 
+    // Storage write in its own process with NO reset: a memory written inside an
+    // async-reset always_ff can't be inferred as RAM ("RAM is sensitive to
+    // asynchronous reset") and was dissolved into DEPTH x width flip-flops plus a
+    // read mux. Here it maps to LUTRAM (async read, as before).
+    always_ff @(posedge clk) begin
+        if (push) mem[wr_ptr] <= s_data;
+    end
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wr_ptr <= '0;
             rd_ptr <= '0;
             count  <= '0;
         end else begin
-            if (push) begin
-                mem[wr_ptr] <= s_data;
-                wr_ptr      <= wr_ptr + 1'b1;
-            end
+            if (push)
+                wr_ptr <= wr_ptr + 1'b1;
             if (pop)
                 rd_ptr <= rd_ptr + 1'b1;
             case ({push, pop})

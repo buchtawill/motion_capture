@@ -34,7 +34,7 @@ module tb_gfi;
     logic        m_sof, m_eol;
 
     gfi #(.MAX_WIDTH(2048)) dut (
-        .clk(clk), .rst_n(rst_n),
+        .clk(clk), .rst_n(rst_n), .clear(1'b0),
         .enable(enable), .strength(strength), .hres(hres), .vres(vres),
         .s_valid(s_valid), .s_ready(s_ready), .s_data(s_data),
         .s_sof(s_sof), .s_eol(s_eol),
