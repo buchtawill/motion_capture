@@ -1,0 +1,93 @@
+// img_diff_regs.rdl
+// KV260 / OV9281 sequential frame-subtraction IP (img_diff) AXI4-Lite register map.
+//
+// img_diff holds the previous frame in a one-frame delay FIFO built from
+// UltraRAM (8-bit pixels only, packed 9 pixels per 72-bit URAM word) and, when
+// CTRL.DIFF_EN = 1, outputs max(current - previous, 0) per pixel.
+//
+// Register summary (each register occupies 4 bytes of address space):
+//   0x00  CTRL         R/W   STREAM_EN, DIFF_EN (sticky)
+//   0x04  IMG_WIDTH    R/W   Image width in pixels  (16b, default 1280)
+//   0x08  IMG_HEIGHT   R/W   Image height in lines  (16b, default 800)
+//   0x0C  ERROR        W1C   Sticky error flags (write 1 to clear)
+//   0x10  FRAME_COUNT  RO    Completed frames (32b, wraps)
+//   0x14  MAX_PIXELS   RO    Frame-store capacity in pixels (from the URAM depth parameter)
+
+addrmap img_diff_regs {
+    desc = "Sequential frame subtraction: one-frame UltraRAM delay FIFO,
+            8-bit pixels, output = max(current - previous, 0).";
+
+    // =========================================================
+    // 0x00: Control (sticky R/W)
+    // =========================================================
+    reg ctrl_reg {
+        desc = "img_diff control register (sticky R/W).";
+
+        field { hw = r; sw = rw; } STREAM_EN[0:0] = 0;
+        // 1 = the IP processes the video stream (s_axis -> m_axis).
+
+        field { hw = r; sw = rw; } DIFF_EN[1:1] = 0;
+        // 1 = output max(frame N - frame N-1, 0) per pixel (clamped at zero).
+        // 0 = frames pass through unchanged.
+    };
+
+    // =========================================================
+    // 0x04 / 0x08: Image dimensions
+    // =========================================================
+    reg img_width_reg {
+        desc = "Image width in pixels. Must be a non-zero multiple of 4 (4 pixels per beat).";
+        field { hw = r; sw = rw; } IMG_WIDTH[15:0] = 16'd1280;
+    };
+
+    reg img_height_reg {
+        desc = "Image height in lines. Must be non-zero.";
+        field { hw = r; sw = rw; } IMG_HEIGHT[15:0] = 16'd800;
+    };
+
+    // =========================================================
+    // 0x0C: Error flags (sticky, write 1 to clear)
+    // =========================================================
+    reg error_reg {
+        desc = "Sticky error flags. HW sets a bit when the error occurs; SW writes 1 to clear it.";
+
+        field { sw = rw; hw = na; hwset; onwrite = woclr; } DIM_ERR[0:0] = 0;
+        // IMG_WIDTH x IMG_HEIGHT exceeds MAX_PIXELS, or IMG_WIDTH is zero / not a
+        // multiple of 4, or IMG_HEIGHT is zero.
+
+        field { sw = rw; hw = na; hwset; onwrite = woclr; } EOL_EARLY[1:1] = 0;
+        // tlast arrived before IMG_WIDTH pixels in a line.
+
+        field { sw = rw; hw = na; hwset; onwrite = woclr; } EOL_MISSING[2:2] = 0;
+        // IMG_WIDTH pixels arrived without tlast on the last beat.
+
+        field { sw = rw; hw = na; hwset; onwrite = woclr; } SOF_EARLY[3:3] = 0;
+        // SOF (tuser) arrived before IMG_HEIGHT lines completed (short frame).
+
+        field { sw = rw; hw = na; hwset; onwrite = woclr; } SOF_MISSING[4:4] = 0;
+        // IMG_HEIGHT lines completed and the next beat had no SOF (long frame).
+    };
+
+    // =========================================================
+    // 0x10: Frame counter
+    // =========================================================
+    reg frame_count_reg {
+        desc = "Number of frames completed on m_axis since reset. 32-bit, wraps.";
+        field { hw = w; sw = r; } FRAME_COUNT[31:0] = 0;
+    };
+
+    // =========================================================
+    // 0x14: Capacity
+    // =========================================================
+    reg max_pixels_reg {
+        desc = "Frame-store capacity in pixels (URAM words x 9). SW must keep
+                IMG_WIDTH x IMG_HEIGHT at or below this value.";
+        field { hw = w; sw = r; } MAX_PIXELS[31:0] = 0;
+    };
+
+    ctrl_reg        CTRL        @ 0x000;
+    img_width_reg   IMG_WIDTH   @ 0x004;
+    img_height_reg  IMG_HEIGHT  @ 0x008;
+    error_reg       ERROR       @ 0x00C;
+    frame_count_reg FRAME_COUNT @ 0x010;
+    max_pixels_reg  MAX_PIXELS  @ 0x014;
+};

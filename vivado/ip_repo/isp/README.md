@@ -65,13 +65,10 @@ lives in the common IP dir at `ip_repo/common/stream_fifo.sv`.
 
 ## Testbenches
 
-All testbenches live in `src/sim/` and share a common Makefile.
-
-```bash
-cd src/sim
-make sim TB=<testbench>     # compile + run, produces .fst waveform
-make sim_wdb TB=<testbench> # compile + run, produces .wdb for Vivado GUI
-```
+- `isp_histogram` unit test: `ip_repo/isp/sim/` (`make`, or `make waves` for a .wdb).
+- `stream_fifo` unit test: `ip_repo/common/sim/` (same targets).
+- The `isp_math_wrapper` integration testbench (`tb_isp_math`) was deleted with
+  `vivado/kv260_ov9281/src/sim/`; it is in git history if the legacy wrapper is revived.
 
 ### Test strategy
 

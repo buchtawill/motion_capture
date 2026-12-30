@@ -1,0 +1,8 @@
+.Xil
+*.zip.Xil
+*.jou*
+*.log*
+vivado_pid*
+NA
+kv260_ov9281_proj
+kv260_ov9281_img_diff_proj
