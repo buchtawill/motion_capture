@@ -14,7 +14,7 @@ with input/output FIFOs for timing isolation. Blob descriptors are reported via 
 - Verification: Python functional model ↔ xsim RTL comparison using shared stimulus files
 - **One Vivado/xsim process at a time** (sequential RTL verification)
 - Development: `/home/will/Desktop/motion_capture/vivado/ip_repo/`
-- Venv: `source /home/will/Desktop/motion_capture/mocap_env/bin/activate`
+- Venv: `source /home/will/Desktop/motion_capture/.venv/bin/activate`
 - Vivado: `/tools/Xilinx/Vivado/2024.1/bin/vivado` (xvlog/xelab/xsim on PATH after `source settings64.sh`)
 
 ## Git Workflow

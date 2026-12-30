@@ -6,16 +6,14 @@ LINUX_DIR  := linux/kv260_ov9281_plnx
 
 all:
 	@echo "Available targets:"
-	@echo "  vivado     — clean + bitstream + bit-bin"
+	@echo "  vivado     — fresh project + bitstream + bit-bin"
 	@echo "  vitis      — clean + build_all"
 	@echo "  linux      — clean + build + package + deploy"
 	@echo "  hw         — vivado + vitis"
 	@echo "  full       — vivado + vitis + linux"
 
 vivado:
-	$(MAKE) -C $(VIVADO_DIR) clean
-	$(MAKE) -C $(VIVADO_DIR) bitstream
-	$(MAKE) -C $(VIVADO_DIR) bit-bin
+	$(MAKE) -C $(VIVADO_DIR) full
 
 vitis:
 	$(MAKE) -C $(VITIS_DIR) clean

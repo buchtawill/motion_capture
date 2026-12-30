@@ -52,9 +52,10 @@ XILINX_VIVADO ?= C:/Xilinx/Vivado/2024.1
 BAT := .bat
 PY  ?= python
 else
-XILINX_VIVADO ?= /tools/Xilinx/Vivado/2024.1
+# same XILINX_ROOT / XILINX_VERSION overrides as tools/xilinx_env.sh
+XILINX_VIVADO ?= $(or $(XILINX_ROOT),/tools/Xilinx)/Vivado/$(or $(XILINX_VERSION),2024.1)
 BAT :=
-PY  ?= $(if $(wildcard $(REPO)/mocap_env/bin/python),$(REPO)/mocap_env/bin/python,python3)
+PY  ?= $(if $(wildcard $(REPO)/.venv/bin/python),$(REPO)/.venv/bin/python,python3)
 endif
 XVLOG  := $(XILINX_VIVADO)/bin/xvlog$(BAT)
 XELAB  := $(XILINX_VIVADO)/bin/xelab$(BAT)

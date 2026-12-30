@@ -1,4 +1,4 @@
-#!../mocap_env/bin/python3
+#!../.venv/bin/python3
 import socket
 import sys
 import inspect

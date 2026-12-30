@@ -195,6 +195,7 @@ a regression on HW for this (rare) event. Remedies:
    `ack(); arm_irq();` re-check `frame_done_pending()` and process again — the
    pattern `wait_frame()` already uses.
 Same EDGE-vs-level issue was flagged for `blob_detect_rle` in the arch review.
+Full write-up: `agents/README_mocap_irq_sensitivity.md`.
 
 ## Next phases
 

@@ -149,7 +149,7 @@ Alternatively, enable AUTOINC and read sequentially — but write BLOB_ADDR=0 fi
 ### Regenerating from RDL
 
 ```bash
-source mocap_env/bin/activate
+source .venv/bin/activate
 cd rdl/
 make          # generates rtl/, sw/, html/
 ```
@@ -223,7 +223,7 @@ Multi-frame test suite. The `run_frame` task handles the full lifecycle per fram
 ### Visualization
 
 ```bash
-source mocap_env/bin/activate
+source .venv/bin/activate
 python helper_scripts/blob_detect_rle_verify.py --seed 42 --num-blobs 8
 
 # Model-only (no xsim):

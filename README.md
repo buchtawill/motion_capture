@@ -17,8 +17,38 @@ Embedded FPGA camera capture and video output pipeline targeting Xilinx Zybo Z7 
 - Python venv for helper scripts and register map generation
 
 ```bash
-source boot_env.sh    # sources Vivado, Vitis, PetaLinux, activates mocap_env
+source boot_env.sh    # interactive only: Vivado + Vitis + PetaLinux + venv (Makefiles don't need it)
 ```
+
+## Xilinx tool paths
+
+`tools/xilinx_env.sh` is the **only** place that knows where the Xilinx tools are installed. Every Makefile and script sources it itself, so a fresh shell needs no setup. It skips a tool whose environment is already loaded.
+
+```sh
+XILINX_ROOT="${XILINX_ROOT:-/tools/Xilinx}"   # per-machine defaults
+XILINX_VERSION="${XILINX_VERSION:-2024.1}"
+```
+
+**These are per-machine values.** Override them with env vars (`XILINX_ROOT=/opt/Xilinx make ...`) or edit the defaults. To load tools into an interactive shell: `source tools/xilinx_env.sh [vivado] [vitis] [petalinux]` (Vivado is the default), or `source boot_env.sh` for all three plus the Python venv.
+
+## Memory limit for Vivado builds
+
+Vivado runs launched from the Makefiles go through `tools/vivado_limited.sh`, which wraps `vivado` in a transient `systemd-run --user --scope` unit so a runaway synth/impl can't crash the whole machine:
+
+| Limit | Value | Behavior |
+|-------|-------|----------|
+| `MemoryHigh` (soft) | **26G** | kernel throttles and reclaims aggressively above this |
+| `MemoryMax` (hard) | **27G** | processes in the scope are OOM-killed above this |
+
+Swap is disabled for the scope (`MemorySwapMax=0`) so the hard limit can't be sidestepped.
+
+**These values are tuned for a 32 GB machine and must be modified per machine.** Leave a few GB of headroom for the OS/desktop. Override without editing files:
+
+```sh
+VIVADO_MEM_HIGH=12G VIVADO_MEM_MAX=14G make bitstream
+```
+
+or change the defaults at the top of `tools/vivado_limited.sh`. To bypass the wrapper entirely: `make VIVADO=vivado ...` (needs Vivado already on `PATH`). Requires a systemd user session with the `memory` controller delegated (default on Ubuntu 22.04+); otherwise the wrapper warns and runs Vivado unlimited. Only `make`-launched Vivado is covered; a Vivado started by hand needs `tools/vivado_limited.sh <args>`.
 
 ## Quick start
 
@@ -51,9 +81,10 @@ make clean
 ```
 motion_capture/
 ├── Makefile                       # Top-level: vivado, vitis, linux, hw, full, clean
-├── boot_env.sh                    # Source Xilinx tools + Python venv
+├── boot_env.sh                    # Interactive: source Xilinx tools + Python venv
+├── tools/                         # xilinx_env.sh (tool paths), vivado_limited.sh (memory cap)
 ├── requirements.txt               # Python dependencies (pip)
-├── mocap_env/                     # Python venv (gitignored)
+├── .venv/                         # Python venv (gitignored)
 │
 ├── vivado/
 │   ├── kv260_ov9281/              # KV260 + OV9281 Vivado project
@@ -172,7 +203,7 @@ The Xilinx CSI-2 RX driver has no mono format for RAW8 — it coerces Y8 to Baye
 ## Python helper scripts
 
 ```bash
-source mocap_env/bin/activate
+source .venv/bin/activate
 python helper_scripts/blob_detect_rle_verify.py --seed 42 --num-blobs 8
 python helper_scripts/stream_client.py 10.0.0.100 5001
 ```

@@ -18,8 +18,8 @@ RDL_DIR  := $(abspath ../rdl/rdl_out/rtl)
 SIM_DIR  := $(abspath .)
 MDL_DIR  := $(abspath ../model)
 
-VIVADO_SETTINGS := /tools/Xilinx/Vivado/2024.1/settings64.sh
-MOCAP_ENV       := /home/will/Desktop/motion_capture/mocap_env/bin/activate
+XILINX_ENV := $(abspath ../../../../tools/xilinx_env.sh)
+VENV_ACT       := $(abspath ../../../../.venv/bin/activate)
 
 # ---------------------------------------------------------------------------
 # Per-testbench source lists
@@ -58,27 +58,27 @@ all:
 
 compile:
 	mkdir -p $(OUT_DIR)
-	bash -c ". $(VIVADO_SETTINGS) && cd $(OUT_DIR) && xvlog --sv $(XVLOG_INC) $(SRCS) --log xvlog.log"
-	bash -c ". $(VIVADO_SETTINGS) && cd $(OUT_DIR) && xelab $(TB) -snapshot $(SNAPSHOT) -debug all --log xelab.log"
+	bash -c ". $(XILINX_ENV) && cd $(OUT_DIR) && xvlog --sv $(XVLOG_INC) $(SRCS) --log xvlog.log"
+	bash -c ". $(XILINX_ENV) && cd $(OUT_DIR) && xelab $(TB) -snapshot $(SNAPSHOT) -debug all --log xelab.log"
 
 sim: clean compile sim_fst
 
 sim_fst:
-	bash -c ". $(VIVADO_SETTINGS) && cd $(OUT_DIR) && xsim $(SNAPSHOT) -tclbatch $(SIM_DIR)/wave_vcd.tcl --log xsim.log && vcd2fst -v ./waves.vcd -f ./$(TB).fst"
+	bash -c ". $(XILINX_ENV) && cd $(OUT_DIR) && xsim $(SNAPSHOT) -tclbatch $(SIM_DIR)/wave_vcd.tcl --log xsim.log && vcd2fst -v ./waves.vcd -f ./$(TB).fst"
 
 sim_wdb:
-	bash -c ". $(VIVADO_SETTINGS) && cd $(OUT_DIR) && xsim $(SNAPSHOT) -tclbatch $(SIM_DIR)/wave_wdb.tcl --wdb $(TB).wdb --log xsim.log"
+	bash -c ". $(XILINX_ENV) && cd $(OUT_DIR) && xsim $(SNAPSHOT) -tclbatch $(SIM_DIR)/wave_wdb.tcl --wdb $(TB).wdb --log xsim.log"
 
 gen_stim:
 	mkdir -p $(OUT_DIR)
-	bash -c ". $(MOCAP_ENV) && python $(MDL_DIR)/gen_stimulus.py --output-dir $(OUT_DIR)/"
+	bash -c ". $(VENV_ACT) && python $(MDL_DIR)/gen_stimulus.py --output-dir $(OUT_DIR)/"
 
 model:
 	mkdir -p $(OUT_DIR)
-	bash -c ". $(MOCAP_ENV) && python $(MDL_DIR)/blob_detect_grid_model.py --output-dir $(OUT_DIR)/"
+	bash -c ". $(VENV_ACT) && python $(MDL_DIR)/blob_detect_grid_model.py --output-dir $(OUT_DIR)/"
 
 compare:
-	bash -c ". $(MOCAP_ENV) && python $(MDL_DIR)/compare.py --rtl-out $(OUT_DIR)/blobs_rtl.hex --model-out $(OUT_DIR)/blobs_model.hex"
+	bash -c ". $(VENV_ACT) && python $(MDL_DIR)/compare.py --rtl-out $(OUT_DIR)/blobs_rtl.hex --model-out $(OUT_DIR)/blobs_model.hex"
 
 verify: gen_stim model compile sim_fst compare
 

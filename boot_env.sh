@@ -1,8 +1,9 @@
 #!/bin/bash
+# Interactive convenience: `source boot_env.sh` loads every Xilinx tool + the Python venv.
+# Tool paths live in tools/xilinx_env.sh only -- Makefiles/scripts source that themselves.
+_repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-source /tools/Xilinx/PetaLinux/2024.1/settings.sh
+source "$_repo/tools/xilinx_env.sh" vivado vitis petalinux
 
-source /tools/Xilinx/Vitis/2024.1/settings64.sh
-source /tools/Xilinx/Vivado/2024.1/settings64.sh
-
-source ./mocap_env/bin/activate
+source "$_repo/.venv/bin/activate"
+unset _repo

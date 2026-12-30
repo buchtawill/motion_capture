@@ -5,7 +5,7 @@ Host-side tools for the motion capture FPGA project. Run from the development ma
 ## Prerequisites
 
 ```bash
-source mocap_env/bin/activate    # Python venv with numpy, matplotlib, opencv-python
+source .venv/bin/activate    # Python venv with numpy, matplotlib, opencv-python
 ```
 
 ## Scripts

@@ -1,4 +1,4 @@
-#!/home/will/Desktop/motion_capture/mocap_env/bin/python3
+#!/home/will/Desktop/motion_capture/.venv/bin/python3
 
 import os
 import sys

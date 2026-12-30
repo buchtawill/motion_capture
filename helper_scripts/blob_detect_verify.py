@@ -15,7 +15,7 @@ Layout:
 Centroids marked as 1-pixel-thick red X's. Bounding boxes in green.
 
 Usage:
-  source mocap_env/bin/activate
+  source .venv/bin/activate
   python helper_scripts/blob_detect_verify.py [--width 640] [--height 400] [--num-blobs 5] [--seed 99]
 """
 
@@ -23,6 +23,7 @@ import argparse
 import json
 import math
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,7 @@ PROJ_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IP_DIR    = os.path.join(PROJ_ROOT, "vivado", "ip_repo", "blob_detect_grid")
 MODEL_DIR = os.path.join(IP_DIR, "model")
 SIM_DIR   = os.path.join(IP_DIR, "sim")
-VIVADO_SETTINGS = "/tools/Xilinx/Vivado/2024.1/settings64.sh"
+XILINX_ENV = os.path.join(PROJ_ROOT, "tools", "xilinx_env.sh")  # tool paths live there
 
 sys.path.insert(0, MODEL_DIR)
 import gen_stimulus
@@ -95,7 +96,7 @@ def run_xsim(width, height, threshold, work_dir):
     ]
 
     def vivado_cmd(cmd):
-        full = f". {VIVADO_SETTINGS} && cd {sim_out} && {cmd}"
+        full = f". {shlex.quote(XILINX_ENV)} && cd {sim_out} && {cmd}"
         r = subprocess.run(["bash", "-c", full], capture_output=True, text=True, timeout=300)
         if r.returncode != 0:
             print(f"[xsim] STDERR:\n{r.stderr[-2000:]}")

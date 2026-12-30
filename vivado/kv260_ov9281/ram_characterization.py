@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 
+# Determine how much RAM vivado uses
+
+import os
 import subprocess
 import psutil
 import time
@@ -9,7 +12,9 @@ from datetime import datetime
 from pathlib import Path
 
 SAMPLE_INTERVAL = 5  # seconds
-VIVADO_CMD = ["vivado", "-mode", "batch", "-s", "export_bitstream.tcl"]
+# Through the repo wrapper: loads Vivado via tools/xilinx_env.sh + applies the memory cap.
+# Both exec in place, so proc.pid is still the vivado process psutil should track.
+VIVADO_CMD = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "vivado_limited.sh"), "-mode", "batch", "-s", "export_bitstream.tcl"]
 LOG_FILE = f"vivado_{datetime.now():%Y%m%d_%H%M%S}.log"
 
 
@@ -108,7 +113,7 @@ def main():
             stderr=log_fh,
         )
     except FileNotFoundError:
-        print("[ERROR] 'vivado' not found. Make sure Vivado is on your PATH.")
+        print(f"[ERROR] {VIVADO_CMD[0]} not found.")
         log_fh.close()
         sys.exit(1)
 

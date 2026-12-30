@@ -67,7 +67,7 @@ module mocap_wrapper #(
     // Interrupt  (frame_done_irq = isp_done & blob_done, latched)
     // -------------------------------------------------------------------------
     (* X_INTERFACE_INFO = "xilinx.com:signal:interrupt:1.0 frame_done_irq_o INTERRUPT" *)
-    (* X_INTERFACE_PARAMETER = "SENSITIVITY EDGE_RISING" *)
+    (* X_INTERFACE_PARAMETER = "SENSITIVITY LEVEL_HIGH" *)
     output wire         frame_done_irq_o
 );
 

@@ -33,7 +33,7 @@ make clean
 
 **Python helper scripts** (requires Python venv):
 ```bash
-source mocap_env/bin/activate
+source .venv/bin/activate
 python helper_scripts/camera.py       # Multi-camera FPS test/capture
 python helper_scripts/display_image.py # View raw image dumps from DDR3
 python helper_scripts/socket_server.py # TCP server (port 5000) for remote control

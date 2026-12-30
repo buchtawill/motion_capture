@@ -1,3 +1,6 @@
+# Vivado runs under a systemd memory cap (see README: Memory limit for Vivado builds)
+VIVADO ?= $(CURDIR)/../../tools/vivado_limited.sh
+
 # Use case: if you build, you also regenerate the project directory
 
 all:
@@ -11,7 +14,7 @@ clean:
 # Target is the directory itself. MAKE will check if directory exists.
 zybo_ov5640_proj:
 	@if [ ! -d "zybo_ov5640_proj" ]; then \
-		vivado -mode batch -source create_proj.tcl; \
+		$(VIVADO) -mode batch -source create_proj.tcl; \
 	else \
 		echo "Project directory 'zybo_ov5640_proj' already exists. Skipping creation."; \
 	fi
@@ -19,6 +22,6 @@ zybo_ov5640_proj:
 proj: clean zybo_ov5640_proj
 
 build: zybo_ov5640_proj
-	vivado -mode batch -source export_bitstream.tcl
+	$(VIVADO) -mode batch -source export_bitstream.tcl
 
 .PHONY: all clean project build

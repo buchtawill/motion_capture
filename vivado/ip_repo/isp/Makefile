@@ -20,7 +20,7 @@ RTL_DIR     := $(OUT_DIR)/rtl
 SW_DIR      := $(OUT_DIR)/sw
 HTML_DIR    := $(OUT_DIR)/html
 
-VENV        := ../../../mocap_env/bin/activate
+VENV        := ../../../.venv/bin/activate
 PEAKRDL     := . $(VENV) && peakrdl
 
 # =============================================================
