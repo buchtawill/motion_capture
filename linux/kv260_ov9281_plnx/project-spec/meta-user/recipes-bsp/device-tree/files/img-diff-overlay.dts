@@ -1,0 +1,32 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * img-diff-overlay.dts -- img_diff design (kv260_ov9281_img_diff_proj) overlay:
+ * generated PL fragment + shared camera pipeline + img_diff and ISP
+ * UIO nodes.
+ *
+ * pl_diff.dtsi is generated at build time from the img_diff XSA (make dtsi,
+ * scripts/gen_pl_dtsi.sh) and is never edited; see mocap-pipeline-overlay.dts.
+ */
+/include/ "pl_diff.dtsi"
+/include/ "camera-pipeline.dtsi"
+
+/* ---- img_diff wrapper: AXI-Lite register block at 0xA0011000 (UIO) ------
+ * img_diff has no interrupt, so generic-uio (uio_pdrv_genirq) is used
+ * purely for the register mapping; the UIO device name is the node name
+ * ("img_diff_wrapper"), which img-diff-drm finds by the substring "img_diff".
+ * Requires CONFIG_UIO_PDRV_GENIRQ=m. */
+&img_diff_wrapper_0 {
+	compatible = "generic-uio";
+	status = "okay";
+};
+
+/* ---- ISP statistics (AXI-Lite at 0xA0012000, UIO) -----------------------
+ * Snoops the raw stream ahead of img_diff. pl_diff.dtsi carries reg and the
+ * LEVEL_HIGH frame-done interrupt. UIO name = node name ("isp_math_wrapper"),
+ * the IspStats::discover() default. */
+&isp_math_wrapper_0 {
+	compatible = "generic-uio";
+	status = "okay";
+};

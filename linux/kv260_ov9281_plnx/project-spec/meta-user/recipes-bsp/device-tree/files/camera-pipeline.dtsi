@@ -1,0 +1,109 @@
+/*
+ * camera-pipeline.dtsi -- hardware common to every PL design that carries the
+ * OV9281 MIPI capture pipeline:
+ *
+ *   OV9281 --I2C(TCA9546A ch2)--> [config]
+ *   OV9281 --MIPI CSI-2--> mipi_csi2_rx_subsystem --AXIS--> AXI VDMA S2MM --> DDR
+ *
+ * Included (after the generated pl_*.dtsi, which defines the labels used here)
+ * by mocap-pipeline-overlay.dts and img-diff-overlay.dts. It has no
+ * /dts-v1/ or /plugin/ header of its own.
+ *
+ * Requires the labels axi_iic_0, axi_vdma_0, mipi_csi_inmipi_csi2_rx_subsyst_0 and
+ * mipi_csirx_outmipi_csi2_rx_subsyst_0 from the generated PL fragment.
+ */
+
+/* New root-level nodes are added by targeting the root via the &{/} path-ref. */
+&{/} {
+	/* Dummy 24 MHz clock for the OV9281.
+	 * The camera module generates its own XCLK in hardware, so nothing here
+	 * physically drives the sensor. But this kernel's ov9282.c uses
+	 * devm_clk_get() (mandatory, not _optional), rejects any rate !=
+	 * OV9282_INCLK_RATE (24 MHz), then clk_prepare_enable()s it. This
+	 * fixed-clock satisfies all three with a no-op provider. Do NOT delete
+	 * it — without it probe fails with "could not get inclk". */
+	sensor_xclk: sensor-xclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
+	/* Xilinx V4L2 capture sink (xilinx-vipp). */
+	vcap_csi: vcap_csi {
+		compatible = "xlnx,video";
+		dmas = <&axi_vdma_0 1>;	/* S2MM (write) channel. If the vipp probe
+					 * reports "no channel", try 0 — this VDMA
+					 * only instantiates the S2MM channel. */
+		dma-names = "port0";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				direction = "input";
+				vcap_in: endpoint {
+					remote-endpoint = <&mipi_csirx_outmipi_csi2_rx_subsyst_0>;
+				};
+			};
+		};
+	};
+};
+
+/* ---- Camera on the muxed I2C bus ------------------------------------ */
+&axi_iic_0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	/* TCA9546A 4-channel I2C switch; OV9281 sits on channel 2 — matches the
+	 * bare-metal TCA9546_PORT2_EN routing in vitis/.../main.cc. If the camera
+	 * is wired straight to axi_iic (no mux) on your board rev, delete this
+	 * i2c-mux node and move sensor@60 directly under &axi_iic_0. */
+	i2c-mux@74 {
+		compatible = "nxp,pca9546";
+		reg = <0x74>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		i2c@2 {
+			reg = <2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			ov9281: sensor@60 {
+				/* This kernel's ov9282.c of_match_table matches both
+				 * "ovti,ov9281" and "ovti,ov9282" (verified in build
+				 * tree). Use ov9281 to reflect the actual silicon. */
+				compatible = "ovti,ov9281";
+				reg = <0x60>;
+				clocks = <&sensor_xclk>;
+				clock-names = "inclk";
+				/* reset-gpios = <...>;  optional; wire to TCA6408A / MIO if used */
+
+				port {
+					ov9281_out: endpoint {
+						remote-endpoint = <&mipi_csi_inmipi_csi2_rx_subsyst_0>;
+						data-lanes = <1 2>;
+						link-frequencies = /bits/ 64 <400000000>;  /* verify vs driver mode */
+					};
+				};
+			};
+		};
+	};
+};
+
+/* ---- Wire CSI-2 RX input (port@0) to the sensor --------------------- */
+&mipi_csi_inmipi_csi2_rx_subsyst_0 {
+	/* the generated pl_*.dtsi left this dangling ("User need to add remote-endpoint"). */
+	remote-endpoint = <&ov9281_out>;
+};
+
+/* ---- Re-point CSI-2 RX output (port@1): mocap wrapper -> VDMA sink ----- */
+&mipi_csirx_outmipi_csi2_rx_subsyst_0 {
+	/* The generated pl_*.dtsi points this at the custom wrapper IP's label
+	 * (mocap_wrapper_0... / img_diff_wrapper_0...), which has no node in the
+	 * media graph. Override it to feed the VDMA capture node directly; the
+	 * wrapper is a transparent AXI-Stream snooper. */
+	remote-endpoint = <&vcap_in>;
+};

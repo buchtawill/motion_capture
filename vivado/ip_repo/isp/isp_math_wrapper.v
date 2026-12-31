@@ -62,8 +62,9 @@ module isp_math_wrapper (
     // -------------------------------------------------------------------------
     // Interrupt
     // -------------------------------------------------------------------------
+    // Latched level: held until CTRL.IRQ_CLEAR / CTRL.RESET
     (* X_INTERFACE_INFO = "xilinx.com:signal:interrupt:1.0 frame_done_irq_o INTERRUPT" *)
-    (* X_INTERFACE_PARAMETER = "SENSITIVITY EDGE_RISING" *)
+    (* X_INTERFACE_PARAMETER = "SENSITIVITY LEVEL_HIGH" *)
     output wire         frame_done_irq_o
 );
 

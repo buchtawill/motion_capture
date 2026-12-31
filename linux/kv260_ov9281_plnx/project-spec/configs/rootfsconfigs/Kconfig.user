@@ -11,6 +11,10 @@ config hello
 	 bool "hello"
 	 help
 	
+config img-diff-drm  
+	 bool "img-diff-drm"
+	 help
+	
 config mocap-hdmi-drm  
 	 bool "mocap-hdmi-drm"
 	 help

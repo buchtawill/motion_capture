@@ -13,17 +13,27 @@ ROOT_DIR   := $(NFS_DIR)/home/root
 DTBO       := build/tmp/deploy/images/xilinx-k26-kv/devicetree/mocap-pipeline-overlay.dtbo
 BITBIN     := ../../vivado/kv260_ov9281/kv260_ov9281_proj/kv260_ov9281_proj.bit.bin
 
-.PHONY: all config build package deploy deploy-rootfs deploy-boot deploy-overlay clean
+# PL device-tree fragments, generated from each design's XSA with the same generator
+# PetaLinux uses (see scripts/gen_pl_dtsi.sh). Gitignored; regenerated on every build.
+DT_FILES   := project-spec/meta-user/recipes-bsp/device-tree/files
+XSA_MOCAP  := ../../vivado/kv260_ov9281/kv260_ov9281_proj/kv260_ov9281_proj.xsa
+XSA_DIFF   := ../../vivado/kv260_ov9281_img_diff/kv260_ov9281_img_diff_proj/kv260_ov9281_img_diff_proj.xsa
+
+.PHONY: all dtsi config build package deploy deploy-rootfs deploy-boot deploy-overlay clean
 
 all: build package deploy
 
 config:
 	$(XENV) && petalinux-config --get-hw-description ./../../vivado/kv260_ov9281/kv260_ov9281_proj/kv260_ov9281_proj.xsa
 
+dtsi:
+	scripts/gen_pl_dtsi.sh $(XSA_MOCAP) $(DT_FILES)/pl_mocap.dtsi
+	scripts/gen_pl_dtsi.sh $(XSA_DIFF)  $(DT_FILES)/pl_diff.dtsi
+
 silent-config:
 	$(XENV) && petalinux-config --get-hw-description ./../../vivado/kv260_ov9281/kv260_ov9281_proj/kv260_ov9281_proj.xsa --silentconfig
 
-build:
+build: dtsi
 	@start=$$(date +%s); \
 	$(XENV) && petalinux-build; rc=$$?; \
 	end=$$(date +%s); elapsed=$$((end - start)); \

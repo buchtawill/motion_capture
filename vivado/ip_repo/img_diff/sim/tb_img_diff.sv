@@ -177,6 +177,7 @@ module tb_img_diff;
                 if (outq[f*nb+i].d !== e) errs++;
             end
         check(errs == 0, $sformatf("%s: %0d mismatches", name, errs));
+        model_prev = imgs[n-1];
     endtask
 
     int mp; logic [31:0] v;
@@ -374,6 +375,37 @@ module tb_img_diff;
         bp_pct = 50; gap_pct = 30;
         setup(1, 1, 20, 5); run_b2b(20, 5, 5, "b2b 20x5 bp");
         setup(1, 1, 36, 3); run_b2b(36, 3, 5, "b2b 36x3 bp");
+        bp_pct = 0; gap_pct = 0;
+
+        // ---- i: bank crossings (DEPTH=64 words -> 4 banks x 16 words)
+        $display("[i] bank crossings");
+        bp_pct = 0; gap_pct = 0;
+        setup(1, 1, 32, 16);                       // 57 words: ends mid-bank-3, partial last word
+        run_frame(32, 16, 2, "bank 32x16 zero");
+        run_frame(32, 16, 1, "bank 32x16 a");
+        setup(1, 1, 24, 24);                       // 576 px = 64 words: fills all banks, wraps
+        run_frame(24, 24, 2, "bank 24x24 zero");
+        run_frame(24, 24, 1, "bank 24x24 a");
+        run_frame(24, 24, 1, "bank 24x24 b");
+        setup(1, 1, 36, 14);                       // 504 px = 56 words: ends exactly at bank 3 mid
+        run_frame(36, 14, 2, "bank 36x14 zero");
+        run_frame(36, 14, 1, "bank 36x14 a");
+        setup(1, 1, 8, 20);                        // 160 px = 18 words: just over one bank, partial
+        run_frame(8, 20, 2, "bank 8x20 zero");
+        run_frame(8, 20, 1, "bank 8x20 a");
+        setup(1, 1, 20, 8);                        // 160 px
+        run_b2b(20, 8, 4, "bank b2b 20x8");
+        setup(1, 1, 24, 24); run_b2b(24, 24, 4, "bank b2b 24x24 (full)");
+        setup(1, 1, 32, 16); run_b2b(32, 16, 4, "bank b2b 32x16");
+        // random backpressure + gaps across bank boundaries, multi-frame
+        for (int t = 0; t < 6; t++) begin
+            automatic int ws[6] = '{32, 24, 36, 20, 16, 28};
+            automatic int hs[6] = '{16, 24, 14, 28, 36, 20};
+            bp_pct = 20 + 12 * t; gap_pct = 10 + 10 * t;
+            setup(1, 0, ws[t], hs[t]); setup(1, 1, ws[t], hs[t]);   // DIFF 0->1: stored frame invalid
+            run_b2b(ws[t], hs[t], 4, $sformatf("bank rand b2b %0dx%0d bp%0d gap%0d", ws[t], hs[t], bp_pct, gap_pct));
+            run_frame(ws[t], hs[t], 1, $sformatf("bank rand diff %0dx%0d", ws[t], hs[t]));
+        end
         bp_pct = 0; gap_pct = 0;
 
         $display("=== PASS=%0d FAIL=%0d ===", pass_cnt, fail_cnt);

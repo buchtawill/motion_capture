@@ -18,3 +18,5 @@ pre-built
 *.log
 cross_build_out
 app_binaries
+project-spec/meta-user/recipes-bsp/device-tree/files/pl_mocap.dtsi
+project-spec/meta-user/recipes-bsp/device-tree/files/pl_diff.dtsi

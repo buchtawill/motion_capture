@@ -7,16 +7,26 @@
 // that app's main.cpp for the full rationale. Differences:
 //   * the PL block is img_diff (AXI4-Lite UIO, NO interrupt) instead of
 //     mocap_wrapper; no blob detection / box overlay / watchdog.
+//   * an ISP statistics block (isp_math_wrapper, UIO) snoops the stream AHEAD
+//     of img_diff, so auto-exposure meters RAW frames even with diff on. Its
+//     STATUS is polled (as AutoExposure does); the frame-done IRQ is unused.
 //   * the block drops ALL video until STREAM_EN is set, so we program size +
 //     DIFF_EN and enable the stream BEFORE VIDIOC_STREAMON, and disable it on
 //     exit (including Ctrl-C).
 //   * the stats line shows the IP's FRAME_COUNT and decodes/clears its sticky
 //     ERROR bits.
 //
+//   * by default the output alternates: 2 s passthrough, 5 s difference, ...
+//     (--normal-secs / --diff-secs); --diff or --no-diff pin one mode. Only
+//     DIFF_EN is toggled while streaming; the IP latches it at start of frame,
+//     so no frame is half-diffed. The first frame of each diff phase is all
+//     zeros (IP behaviour).
+//
 // Shared modules are symlinked from ../mocap-hdmi-drm/files.
 
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -39,6 +49,7 @@
 #include <mocap/argparse.hpp>
 #include <mocap/auto_exposure.hpp>
 #include <mocap/img_diff.hpp>
+#include <mocap/isp_stats.hpp>
 #include <mocap/ov9281_pipeline.hpp>
 
 #include "drm_display.hpp"
@@ -62,6 +73,7 @@ int main(int argc, char *argv[]) {
     program.add_description(
         "HDMI display of the KV260 OV9281 pipeline through the img_diff "
         "frame-subtraction IP (output = max(frame N - frame N-1, 0)). "
+        "By default alternates 2 s passthrough / 5 s difference. "
         "Page-flips V4L2 capture buffers onto the DisplayPort via DRM/KMS.");
 
     program.add_argument("-d", "--device")
@@ -128,8 +140,9 @@ int main(int argc, char *argv[]) {
     program.add_argument("--ae")
         .default_value(false)
         .implicit_value(true)
-        .help("enable auto-exposure control loop (only with --no-diff: "
-              "difference frames cannot be metered)");
+        .help("enable auto-exposure control loop. Meters RAW frames with the "
+              "ISP block ahead of img_diff, so it works with --diff and "
+              "--no-diff (without the ISP: --no-diff only, SW histogram)");
     program.add_argument("--ae-target")
         .default_value(128.0)
         .scan<'g', double>()
@@ -152,13 +165,22 @@ int main(int argc, char *argv[]) {
         .help("DRM sanity mode: display static grayscale bars via the NV12 "
               "overlay path, no camera/pipeline (isolates DRM from capture)");
     program.add_argument("--diff")
-        .default_value(true)
+        .default_value(false)
         .implicit_value(true)
-        .help("enable frame subtraction (default on)");
+        .help("fixed mode: frame subtraction always on (no cycling)");
     program.add_argument("--no-diff")
         .default_value(false)
         .implicit_value(true)
-        .help("plain passthrough through the img_diff block (no subtraction)");
+        .help("fixed mode: plain passthrough, no subtraction (no cycling). "
+              "Without --diff/--no-diff the output alternates between the two");
+    program.add_argument("--normal-secs")
+        .default_value(2.0)
+        .scan<'g', double>()
+        .help("cycle mode: seconds of passthrough per period (> 0)");
+    program.add_argument("--diff-secs")
+        .default_value(5.0)
+        .scan<'g', double>()
+        .help("cycle mode: seconds of frame subtraction per period (> 0)");
     program.add_argument("--uio")
         .default_value(std::string("img_diff"))
         .help("UIO device name substring (the DT node name)");
@@ -194,7 +216,10 @@ int main(int argc, char *argv[]) {
     const bool quiet_stats = program.get<bool>("--quiet-stats");
     const bool test_mode = program.get<bool>("--test");
     const bool no_diff = program.get<bool>("--no-diff");
-    const bool want_diff = program.get<bool>("--diff") && !no_diff;
+    const bool fixed_diff = program.get<bool>("--diff");
+    const bool cycle = !fixed_diff && !no_diff;
+    const double normal_secs = program.get<double>("--normal-secs");
+    const double diff_secs = program.get<double>("--diff-secs");
     const std::string uio_name = program.get<std::string>("--uio");
 
     // Auto-exposure is unstable in external-trigger mode: in snapshot-per-pulse
@@ -203,9 +228,13 @@ int main(int argc, char *argv[]) {
     // (all the way to min ~= "off" or max), and the resulting malformed frames can
     // wedge the capture pipeline. Refuse the combination until trigger-mode
     // exposure is properly characterized; use a fixed exposure with --trigger.
-    if (enable_ae && want_diff)
-        die("--ae cannot be combined with --diff (difference frames cannot be "
-            "metered); use --no-diff, or set --exposure N with --diff");
+    if (fixed_diff && no_diff)
+        die("--diff and --no-diff are mutually exclusive");
+    // (written so that NaN is rejected too; the upper bound keeps the
+    // conversion to clock ticks in range)
+    if (!(normal_secs > 0 && normal_secs <= 1e6) ||
+        !(diff_secs > 0 && diff_secs <= 1e6))
+        die("--normal-secs and --diff-secs must be > 0 (and <= 1e6)");
     if (trigger && enable_ae)
         die("--ae cannot be combined with --trigger (auto-exposure is unstable "
             "in external-trigger mode; run --trigger without --ae and set a "
@@ -324,6 +353,27 @@ int main(int argc, char *argv[]) {
 
     v4l2_setup_dmabuf_buffers(capture, slot, nbuf);
 
+    // --- ISP statistics block (RAW frames, ahead of img_diff) ----------------
+    //
+    // Optional, except for --ae unless --no-diff: the captured buffers are then
+    // (at least some of the time) difference images, which cannot be metered.
+    std::unique_ptr<IspStats> isp = IspStats::discover();
+    if (isp) {
+        isp->sw_reset(); // drop results / sticky error left by a previous run
+        isp->set_resolution(static_cast<uint16_t>(gw),
+                            static_cast<uint16_t>(gh));
+    } else {
+        if (enable_ae && !no_diff)
+            die("--ae with diff frames (cycle mode or --diff) needs the ISP "
+                "block (difference frames cannot be metered), and no "
+                "isp_math_wrapper UIO device was found; reload the img_diff "
+                "bitstream/device tree, use --no-diff, or set --exposure N");
+        std::cerr << "warning: no ISP UIO device; "
+                  << (enable_ae ? "auto-exposure falls back to the SW histogram"
+                                : "no raw-frame statistics")
+                  << "\n";
+    }
+
     // --- img_diff block ------------------------------------------------------
     //
     // ORDER MATTERS: program size/mode and set STREAM_EN BEFORE VIDIOC_STREAMON.
@@ -351,11 +401,16 @@ int main(int argc, char *argv[]) {
     diff->enable_stream(false);   // known state while (re)programming
     diff->clear_errors();
     diff->set_size(static_cast<uint16_t>(gw), static_cast<uint16_t>(gh));
-    diff->set_diff(want_diff);
+    bool diff_on = fixed_diff; // cycle mode starts with the normal phase
+    diff->set_diff(diff_on);
     diff->enable_stream(true);
-    std::cout << "img_diff armed " << gw << "x" << gh << ", diff "
-              << (want_diff ? "ON" : "OFF") << ", MAX_PIXELS "
-              << diff->max_pixels() << "\n";
+    std::cout << "img_diff armed " << gw << "x" << gh << ", ";
+    if (cycle)
+        std::cout << "alternating " << normal_secs << " s normal / "
+                  << diff_secs << " s diff";
+    else
+        std::cout << "diff " << (diff_on ? "ON" : "OFF");
+    std::cout << ", MAX_PIXELS " << diff->max_pixels() << "\n";
 
     // Start the camera feed now that the img_diff block is configured and streaming enabled.
     int type_int = buf_type;
@@ -377,7 +432,9 @@ int main(int argc, char *argv[]) {
     std::cout << "Press Enter to save the current on-screen frame to a raw "
                  "8-bit .gray file in the cwd.\n";
 
-    // --- auto-exposure (optional, SW histogram; --no-diff only) -------------
+    // --- auto-exposure (optional) -------------------------------------------
+    // ISP present: HW histogram of the RAW frames. Otherwise (--no-diff only,
+    // enforced above) a SW histogram of the captured buffers.
 
     std::unique_ptr<AutoExposure> ae;
     if (enable_ae) {
@@ -387,8 +444,19 @@ int main(int argc, char *argv[]) {
         aecfg.target_mean = ae_target;
         aecfg.speed = ae_speed;
         aecfg.interval = ae_interval;
-        ae = AutoExposure::create(sensor_path, aecfg, nullptr);
+        ae = AutoExposure::create(sensor_path, aecfg, isp.get());
     }
+
+    // Sensor subdev handle for reporting exposure / gain in the stats line.
+    int sensor_fd = -1;
+    if (!sensor_path.empty())
+        sensor_fd = open(sensor_path.c_str(), O_RDWR | O_CLOEXEC);
+    // Last valid raw-frame mean from the ISP (< 0: none yet). Without --ae
+    // nothing else starts measurements, so the stats code does.
+    double raw_mean = -1.0;
+    bool warned_isp_ovfl = false;
+    if (isp && !ae)
+        isp->start_histogram();
 
     // --- render loop --------------------------------------------------------
     //
@@ -446,7 +514,33 @@ int main(int argc, char *argv[]) {
     auto last_report = std::chrono::steady_clock::now();
     uint32_t last_fc = diff->frame_count();
 
+    // Cycle mode: DIFF_EN flips at these deadlines. Deadlines advance from the
+    // previous one so the period does not drift.
+    using clock = std::chrono::steady_clock;
+    const auto phase_len = [&](bool on) {
+        return std::chrono::duration_cast<clock::duration>(
+            std::chrono::duration<double>(on ? diff_secs : normal_secs));
+    };
+    auto phase_end = clock::now() + phase_len(diff_on);
+
     while (!g_quit) {
+        int poll_ms = 500;
+        if (cycle) {
+            const auto now = clock::now();
+            if (now >= phase_end) {
+                diff_on = !diff_on;
+                diff->set_diff(diff_on); // takes effect at the next SOF
+                phase_end += phase_len(diff_on);
+                if (phase_end <= now) // stalled for a whole phase: resync
+                    phase_end = now + phase_len(diff_on);
+            }
+            // Wake for the next toggle even if no frame / flip arrives.
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+                phase_end - clock::now());
+            if (left.count() < poll_ms)
+                poll_ms = left.count() > 0 ? static_cast<int>(left.count()) : 0;
+        }
+
         // Enter pressed on stdin: save the current on-screen luma frame. Done
         // here (not on the stdin thread) because this thread owns fb_screen and
         // will not re-queue it to V4L2 until the next flip, so the DMA cannot
@@ -467,7 +561,7 @@ int main(int argc, char *argv[]) {
         }
 
         pollfd pfds[2] = {{vfd, POLLIN, 0}, {d.fd, POLLIN, 0}};
-        int pr = poll(pfds, 2, 500);
+        int pr = poll(pfds, 2, poll_ms);
         if (pr == -1) {
             if (errno == EINTR)
                 continue;
@@ -510,7 +604,10 @@ int main(int argc, char *argv[]) {
                 v4l2_qbuf(capture, slot, buf.index);
             } else {
                 ++captured;
-                if (ae) {
+                if (ae && isp) {
+                    // HW statistics: the pixel data is not touched.
+                    ae->update(nullptr, gw, gh, luma_stride);
+                } else if (ae) {
                     // Read the DMA-written luma coherently (a cached, unsynced
                     // read reports mean ~0 and pins AE). gw x gh top-left region.
                     dmabuf_sync_read(slot[buf.index].dmabuf_fd, true);
@@ -542,6 +639,7 @@ int main(int argc, char *argv[]) {
                 const std::ios::fmtflags oldf(std::cout.flags());
                 const std::streamsize oldp = std::cout.precision();
                 std::cout << std::fixed << std::setprecision(1)
+                          << (diff_on ? "diff   | " : "normal | ")
                           << "incoming "  << std::setw(6) << (dc / elapsed) << " fps | "
                           << "displayed " << std::setw(6) << (dd / elapsed) << " fps | "
                           << "dropped "   << std::setw(4) << dropped
@@ -575,7 +673,37 @@ int main(int argc, char *argv[]) {
                               << std::setw(3) << (cnt ? sum / cnt : 0) << "/"
                               << std::setw(3) << hi;
                 }
+                // Raw-frame (pre-diff) mean from the ISP, plus the sensor's
+                // current exposure / gain.
+                if (isp) {
+                    if (isp->is_hist_data_valid()) {
+                        raw_mean = isp->compute_avg_brightness();
+                        if (!ae)
+                            isp->start_histogram();
+                    } else if (!ae) {
+                        isp->start_histogram();
+                    }
+                    std::cout << " | raw mean=";
+                    if (raw_mean < 0)
+                        std::cout << "  -";
+                    else
+                        std::cout << std::setprecision(1) << std::setw(5)
+                                  << raw_mean;
+                }
+                if (sensor_fd >= 0)
+                    std::cout << " exp=" << std::setw(4)
+                              << get_int_ctrl(sensor_fd, V4L2_CID_EXPOSURE,
+                                              "exposure")
+                              << " gain=" << std::setw(3)
+                              << get_int_ctrl(sensor_fd, V4L2_CID_ANALOGUE_GAIN,
+                                              "analog gain");
                 std::cout << "\n";
+                if (isp && !warned_isp_ovfl && isp->is_hist_fifo_err()) {
+                    warned_isp_ovfl = true;
+                    std::cerr << "warning: ISP HIST_FIFO_ERR set -- histogram "
+                                 "bins may undercount (video and raw mean are "
+                                 "unaffected)\n";
+                }
                 // Sticky error bits: report whenever non-zero, then clear.
                 if (uint32_t e = diff->errors()) {
                     std::cerr << "img_diff ERROR 0x" << std::hex << e << std::dec
@@ -643,6 +771,9 @@ int main(int argc, char *argv[]) {
     close(d.fd);
 
     ae.reset();
+    isp.reset();
+    if (sensor_fd >= 0)
+        close(sensor_fd);
     diff.reset();
     close(vfd);
     std::cout << "Stopped.\n";

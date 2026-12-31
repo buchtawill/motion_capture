@@ -37,6 +37,13 @@ proc checkRequiredFiles { origin_dir} {
   set status true
   set files [list \
  "[file normalize "$origin_dir/src/bd/system.tcl"]"\
+ "[file normalize "$origin_dir/../ip_repo/isp/isp_regs_defines.svh"]"\
+ "[file normalize "$origin_dir/../ip_repo/common/stream_fifo.sv"]"\
+ "[file normalize "$origin_dir/../ip_repo/isp/rdl_out/rtl/isp_regs_pkg.sv"]"\
+ "[file normalize "$origin_dir/../ip_repo/isp/rdl_out/rtl/isp_regs.sv"]"\
+ "[file normalize "$origin_dir/../ip_repo/isp/isp_histogram.sv"]"\
+ "[file normalize "$origin_dir/../ip_repo/isp/isp_math_top.sv"]"\
+ "[file normalize "$origin_dir/../ip_repo/isp/isp_math_wrapper.v"]"\
  "[file normalize "$origin_dir/../ip_repo/img_diff/rdl/rdl_out/rtl/img_diff_regs_pkg.sv"]"\
  "[file normalize "$origin_dir/../ip_repo/img_diff/rdl/rdl_out/rtl/img_diff_regs.sv"]"\
  "[file normalize "$origin_dir/../ip_repo/img_diff/hdl/img_diff_out_fifo.sv"]"\
@@ -164,6 +171,13 @@ if {[string equal [get_filesets -quiet sources_1] ""]} {
 # Set 'sources_1' fileset object
 set obj [get_filesets sources_1]
 set files [list \
+ [file normalize "$origin_dir/../ip_repo/isp/isp_regs_defines.svh"]\
+ [file normalize "$origin_dir/../ip_repo/common/stream_fifo.sv"]\
+ [file normalize "$origin_dir/../ip_repo/isp/rdl_out/rtl/isp_regs_pkg.sv"]\
+ [file normalize "$origin_dir/../ip_repo/isp/rdl_out/rtl/isp_regs.sv"]\
+ [file normalize "$origin_dir/../ip_repo/isp/isp_histogram.sv"]\
+ [file normalize "$origin_dir/../ip_repo/isp/isp_math_top.sv"]\
+ [file normalize "$origin_dir/../ip_repo/isp/isp_math_wrapper.v"]\
  [file normalize "$origin_dir/../ip_repo/img_diff/rdl/rdl_out/rtl/img_diff_regs_pkg.sv"]\
  [file normalize "$origin_dir/../ip_repo/img_diff/rdl/rdl_out/rtl/img_diff_regs.sv"]\
  [file normalize "$origin_dir/../ip_repo/img_diff/hdl/img_diff_out_fifo.sv"]\
@@ -171,6 +185,11 @@ set files [list \
  [file normalize "$origin_dir/../ip_repo/img_diff/hdl/img_diff_wrapper.v"]\
 ]
 add_files -norecurse -fileset $obj $files
+
+# ISP register offsets: a header (not a compile unit), found by `include
+set file_obj [get_files -of_objects [get_filesets sources_1] [list "*isp_regs_defines.svh"]]
+set_property -name "file_type" -value "SystemVerilog Header" -objects $file_obj
+set_property include_dirs [list [file normalize "$origin_dir/../ip_repo/isp"]] [get_filesets sources_1]
 
 # The BD instantiates img_diff_wrapper as a *module reference* (create_bd_cell
 # -type module -reference). Vivado can only resolve module references in

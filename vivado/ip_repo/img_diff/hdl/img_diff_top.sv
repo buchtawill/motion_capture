@@ -5,14 +5,21 @@
 // Sequential-frame subtraction for 8-bit video (AXI4-Stream 4 px/beat).
 //   out = max(cur - prev, 0) per pixel, prev = same pixel in previous frame.
 // The previous frame lives in a one-frame UltraRAM delay line (9 px / 72-bit
-// word).  Single clock domain.  See README.md for the full description.
+// word), built from N_BANKS independent 1-URAM banks (BANK_WORDS x 72, no
+// cascade) selected by a registered one-hot bank pointer.  Single clock domain.
+// See README.md for the full description.
 //
 // Pipeline (one token per accepted input beat, global stall = pipe_en):
-//   S0  (comb, input beat)  frame checker FSM, URAM read issued
-//   S1                      write gearbox 4px->9px, URAM rd_a
-//   S2                      read gearbox 9px->4px, subtract, URAM rd_b
+//   S0  (comb, input beat)  frame checker FSM
+//   S1                      write gearbox 4px->9px; read request registered
+//   S2                      URAM read (bank read reg)
+//   S3                      URAM output register
+//   S4                      bank-select AND-OR, 1st level (groups of 7)
+//   S5                      bank-select OR, 2nd level -> rdat_q;
+//                           read gearbox 9px->4px, subtract
 //   FIFO                    2-entry output FIFO -> m_axis
-// Latency: 3 clocks (s_axis handshake -> m_axis_tvalid).
+// Write path: S1 gearbox -> wq regs -> wm regs -> bank write (we_q & onehot).
+// Latency: 6 clocks (s_axis handshake -> m_axis_tvalid).
 // =============================================================================
 module img_diff_top #(
     parameter int DEPTH_WORDS = 4096*28      // UltraRAM depth in 72-bit words
@@ -58,7 +65,34 @@ module img_diff_top #(
 );
     import img_diff_regs_pkg::*;
 
-    localparam int AW = (DEPTH_WORDS > 1) ? $clog2(DEPTH_WORDS) : 1;
+    // Banking: one URAM288 = 4096 x 72.  For simulation-sized memories
+    // (DEPTH_WORDS < 4096) a 16-word bank is used so several banks (and bank
+    // switching) are still exercised.
+    localparam int BANK_WORDS = (DEPTH_WORDS >= 4096) ? 4096 : 16;
+    localparam int N_BANKS    = (DEPTH_WORDS + BANK_WORDS - 1) / BANK_WORDS;
+    localparam int OW         = $clog2(BANK_WORDS);
+    localparam int GRP        = 7;                          // banks per mux group
+    localparam int N_GRP      = (N_BANKS + GRP - 1) / GRP;
+    localparam int RD_LAT     = 5;                          // token stages S1..S5
+
+    // sequential word pointer: one-hot bank + in-bank offset
+    typedef struct packed {
+        logic [N_BANKS-1:0] bank;
+        logic [OW-1:0]      off;
+    } ptr_t;
+    localparam ptr_t PTR0 = '{bank: N_BANKS'(1), off: '0};
+
+    function automatic ptr_t ptr_inc(input ptr_t p);
+        ptr_t r;
+        if (p.off == OW'(BANK_WORDS - 1)) begin
+            r.off  = '0;
+            r.bank = {p.bank[N_BANKS-2:0], p.bank[N_BANKS-1]};
+        end else begin
+            r.off  = p.off + OW'(1);
+            r.bank = p.bank;
+        end
+        return r;
+    endfunction
     localparam logic [31:0] MAX_PIX = 32'(DEPTH_WORDS) * 32'd9;
     // Min frame = 20 px (>2 URAM words): guarantees the end-of-frame flush
     // write of frame N lands before frame N+1 reads that word.
@@ -140,7 +174,7 @@ module img_diff_top #(
     logic [13:0]  col_q, col_n;
     logic [15:0]  row_q, row_n;
     logic [3:0]   phase_q, phase_n;
-    logic [AW-1:0] rd_ptr_q, rd_ptr_n;
+    ptr_t         rd_ptr_q, rd_ptr_n;
     logic         byp_q, byp_n;       // frame has DIM_ERR: no store, no checks
     logic         ldiff_q, ldiff_n;   // latched DIFF_EN
     logic         lzero_q, lzero_n;   // latched: stored frame invalid -> zeros
@@ -153,7 +187,7 @@ module img_diff_top #(
     logic         diff_d_q;
 
     tok_t         tok0;
-    logic [AW-1:0] raddr;
+    ptr_t         raddr;
     logic         err_dim, err_eol_early, err_eol_missing, err_sof_early, err_sof_missing;
 
     wire diff_rise = diff_en & ~diff_d_q;
@@ -249,7 +283,7 @@ module img_diff_top #(
         if (proc) begin
             fetch  = (e_phase != 4'd8) && !e_phase[0];
             e_mode = e_diff ? (e_zero || e_byp ? MD_ZERO : MD_DIFF) : MD_PASS;
-            raddr  = sof_b ? '0 : rd_ptr_q;
+            raddr  = sof_b ? PTR0 : rd_ptr_q;
 
             tok0.v     = 1'b1;
             tok0.first = sof_b;
@@ -261,7 +295,7 @@ module img_diff_top #(
             tok0.tlast = s_axis_tlast;
             tok0.data  = s_axis_tdata;
 
-            rd_ptr_n = raddr + AW'(tok0.rd);
+            rd_ptr_n = tok0.rd ? ptr_inc(raddr) : raddr;
             fstate_n = FS_FRAME;
 
             if (!e_byp) begin
@@ -325,15 +359,17 @@ module img_diff_top #(
     // -------------------------------------------------------------------------
     // Token pipeline S1 / S2
     // -------------------------------------------------------------------------
-    tok_t s1_q, s2_q;
+    tok_t sq [1:RD_LAT];
+    tok_t s1_q, sl_q;          // write-gearbox stage / read-gearbox (last) stage
+    assign s1_q = sq[1];
+    assign sl_q = sq[RD_LAT];
 
     always_ff @(posedge aclk) begin
         if (!aresetn) begin
-            s1_q <= '0;
-            s2_q <= '0;
+            for (int i = 1; i <= RD_LAT; i++) sq[i] <= '0;
         end else if (pipe_en) begin
-            s1_q <= tok0;
-            s2_q <= s1_q;
+            sq[1] <= tok0;
+            for (int i = 2; i <= RD_LAT; i++) sq[i] <= sq[i-1];
         end
     end
 
@@ -342,19 +378,19 @@ module img_diff_top #(
     // -------------------------------------------------------------------------
     logic [63:0]  wbuf_q, wbuf_n;
     logic [3:0]   wcnt_q, wcnt_n;
-    logic [AW-1:0] wptr_q, wptr_n;
+    ptr_t         wptr_q, wptr_n;
     logic         wq_we_q;
-    logic [AW-1:0] wq_addr_q;
+    ptr_t         wq_ptr_q;
     logic [71:0]  wq_data_q;
     logic         fl_pend_q, fl_pend_n;
-    logic [AW-1:0] fl_addr_q;
+    ptr_t         fl_ptr_q;
     logic [71:0]  fl_data_q;
 
     logic [3:0]   wcnt_eff, wtotal, wleft_cnt;
     logic [63:0]  wbuf_eff;
     logic [95:0]  wv;
     logic         w_act, w_full, w_part, w_emit, fl_set;
-    logic [AW-1:0] wptr_eff;
+    ptr_t         wptr_eff;
     logic [63:0]  wleft;
 
     always_comb begin
@@ -366,7 +402,7 @@ module img_diff_top #(
         w_full    = w_act && (wtotal >= 4'd9);
         w_part    = w_act && (wtotal < 4'd9) && s1_q.eof;
         w_emit    = w_full | w_part;
-        wptr_eff  = s1_q.first ? '0 : wptr_q;
+        wptr_eff  = s1_q.first ? PTR0 : wptr_q;
         wleft_cnt = w_full ? (wtotal - 4'd9) : wtotal;
         wleft     = w_full ? 64'(wv[95:72]) : wv[63:0];
         fl_set    = w_full && s1_q.eof && (wleft_cnt != 4'd0);
@@ -377,7 +413,7 @@ module img_diff_top #(
         if (w_act) begin
             wbuf_n = wleft;
             wcnt_n = wleft_cnt;
-            wptr_n = w_emit ? wptr_eff + AW'(1) : wptr_eff;
+            wptr_n = w_emit ? ptr_inc(wptr_eff) : wptr_eff;
         end
         fl_pend_n = fl_set;
     end
@@ -397,26 +433,83 @@ module img_diff_top #(
             wbuf_q    <= wbuf_n;
             wcnt_q    <= wcnt_n;
             wptr_q    <= wptr_n;
-            wq_addr_q <= fl_pend_q ? fl_addr_q : wptr_eff;
+            wq_ptr_q  <= fl_pend_q ? fl_ptr_q : wptr_eff;
             wq_data_q <= fl_pend_q ? fl_data_q : wv[71:0];
-            fl_addr_q <= wptr_eff + AW'(1);
+            fl_ptr_q  <= ptr_inc(wptr_eff);
             fl_data_q <= 72'(wleft);
         end
     end
 
     // -------------------------------------------------------------------------
-    // UltraRAM delay line: 1 write port, 1 read port, read latency 2
+    // Banked UltraRAM delay line.  N_BANKS x (BANK_WORDS x 72), each bank = one
+    // URAM288, 1 write port + 1 read port, no cascade.  Access is sequential,
+    // so a registered one-hot bank + in-bank offset replaces a wide address.
+    //   write: gearbox -> wq regs -> wm regs -> bank (we = wm_we_q & bank[i])
+    //          (the write is not gated by pipe_en: a stalled write is simply
+    //          repeated with identical data; reads only happen on pipe_en edges)
+    //   read : S0 pointer -> rq regs (S1) -> bank read reg (S2) -> output reg
+    //          (S3) -> AND-OR 7:1 groups (S4) -> OR groups (S5, rdat_q)
     // -------------------------------------------------------------------------
-    (* ram_style = "ultra" *) logic [71:0] mem [DEPTH_WORDS];
-    logic [71:0] rd_a_q, rd_b_q;
+    logic         wm_we_q;
+    ptr_t         wm_ptr_q;
+    logic [71:0]  wm_data_q;
+    ptr_t         rq_ptr_q;
+    logic [N_BANKS-1:0] selA_q, selB_q;
+    logic [71:0]  bank_rd_q  [N_BANKS];
+    logic [71:0]  bank_rd2_q [N_BANKS];
+    logic [71:0]  grp_q      [N_GRP];
+    logic [71:0]  rdat_q;
 
     always_ff @(posedge aclk) begin
-        if (pipe_en && wq_we_q) mem[wq_addr_q] <= wq_data_q;
-        if (tok0.rd)            rd_a_q         <= mem[raddr];
+        if (!aresetn)      wm_we_q <= 1'b0;
+        else if (pipe_en)  wm_we_q <= wq_we_q;
     end
 
     always_ff @(posedge aclk) begin
-        if (pipe_en) rd_b_q <= rd_a_q;
+        if (pipe_en) begin
+            wm_ptr_q  <= wq_ptr_q;
+            wm_data_q <= wq_data_q;
+            rq_ptr_q  <= raddr;
+            selA_q    <= rq_ptr_q.bank;
+            selB_q    <= selA_q;
+        end
+    end
+
+    for (genvar b = 0; b < N_BANKS; b++) begin : g_bank
+        (* ram_style = "ultra" *) logic [71:0] mem [BANK_WORDS];
+        wire we_b = wm_we_q & wm_ptr_q.bank[b];
+
+        always_ff @(posedge aclk) begin
+            if (we_b)    mem[wm_ptr_q.off] <= wm_data_q;
+            if (pipe_en) bank_rd_q[b] <= mem[rq_ptr_q.off];
+        end
+
+        always_ff @(posedge aclk) begin
+            if (pipe_en) bank_rd2_q[b] <= bank_rd_q[b];
+        end
+    end
+
+    for (genvar g = 0; g < N_GRP; g++) begin : g_grp
+        logic [71:0] acc_g;
+        always_comb begin
+            acc_g = '0;
+            for (int k = 0; k < GRP; k++)
+                if (g*GRP + k < N_BANKS)
+                    acc_g = acc_g | (bank_rd2_q[g*GRP + k] & {72{selB_q[g*GRP + k]}});
+        end
+        always_ff @(posedge aclk) begin
+            if (pipe_en) grp_q[g] <= acc_g;
+        end
+    end
+
+    logic [71:0] rdat_n;
+    always_comb begin
+        rdat_n = '0;
+        for (int g = 0; g < N_GRP; g++) rdat_n = rdat_n | grp_q[g];
+    end
+
+    always_ff @(posedge aclk) begin
+        if (pipe_en) rdat_q <= rdat_n;
     end
 
     // -------------------------------------------------------------------------
@@ -431,12 +524,12 @@ module img_diff_top #(
     logic [31:0] prev4, out_data;
 
     always_comb begin
-        r_act    = s2_q.v && (s2_q.mode == MD_DIFF);
-        r_fetch  = (s2_q.phase != 4'd8) && !s2_q.phase[0];
-        rcnt_eff = (s2_q.phase == 4'd0) ? 4'd0 : rcnt_q;
-        rbuf_eff = (s2_q.phase == 4'd0) ? 64'd0 : rbuf_q;
+        r_act    = sl_q.v && (sl_q.mode == MD_DIFF);
+        r_fetch  = (sl_q.phase != 4'd8) && !sl_q.phase[0];
+        rcnt_eff = (sl_q.phase == 4'd0) ? 4'd0 : rcnt_q;
+        rbuf_eff = (sl_q.phase == 4'd0) ? 64'd0 : rbuf_q;
         rv       = {32'd0, rbuf_eff};
-        if (r_fetch) rv = rv | (96'(rd_b_q) << (8 * rcnt_eff));
+        if (r_fetch) rv = rv | (96'(rdat_q) << (8 * rcnt_eff));
         prev4    = rv[31:0];
 
         rbuf_n = rbuf_q;
@@ -446,14 +539,14 @@ module img_diff_top #(
             rcnt_n = rcnt_eff + (r_fetch ? 4'd9 : 4'd0) - 4'd4;
         end
 
-        case (s2_q.mode)
+        case (sl_q.mode)
             MD_DIFF: begin
                 for (int i = 0; i < 4; i++)
-                    out_data[8*i +: 8] = (s2_q.data[8*i +: 8] > prev4[8*i +: 8])
-                                         ? (s2_q.data[8*i +: 8] - prev4[8*i +: 8]) : 8'd0;
+                    out_data[8*i +: 8] = (sl_q.data[8*i +: 8] > prev4[8*i +: 8])
+                                         ? (sl_q.data[8*i +: 8] - prev4[8*i +: 8]) : 8'd0;
             end
             MD_ZERO: out_data = 32'd0;
-            default: out_data = s2_q.data;
+            default: out_data = sl_q.data;
         endcase
     end
 
@@ -474,8 +567,8 @@ module img_diff_top #(
     img_diff_out_fifo #(.W(35)) u_ofifo (
         .clk(aclk), .rst_n(aresetn),
         .can_push(pipe_en),
-        .push(pipe_en & s2_q.v),
-        .din({s2_q.eof, s2_q.tlast, s2_q.tuser, out_data}),
+        .push(pipe_en & sl_q.v),
+        .din({sl_q.eof, sl_q.tlast, sl_q.tuser, out_data}),
         .valid(f_valid), .dout(f_dout), .pop(f_pop)
     );
 

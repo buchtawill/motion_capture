@@ -52,8 +52,8 @@ reuses the mocap display code. Related: `vivado/ip_repo/img_diff/README.md`, `TO
    - `files/`: symlinks to `mocap-hdmi-drm`'s `drm_display`, `v4l2_capture`, `signals`, `screen_capture`,
      `test_pattern`; own `main.cpp` + `Makefile`. Symlinks (not `FILESEXTRAPATHS`) so `cross_compile_apps.sh`,
      which builds each app's Makefile in place, works too.
-   - `main.cpp`: mocap-hdmi-drm's loop minus blobs / box overlay / mocap IRQ / watchdog; `--diff` (default) /
-     `--no-diff`, `--exposure N`; AE only with `--no-diff`; stats add FRAME_COUNT and decoded ERROR bits;
+   - `main.cpp`: mocap-hdmi-drm's loop minus blobs / box overlay / mocap IRQ / watchdog; `--diff` /
+     `--no-diff`, `--exposure N` (modes and AE: see the 2026-12-31 section); stats add FRAME_COUNT and decoded ERROR bits;
      `STREAM_EN` set before STREAMON, cleared on exit.
    - Enabled in `user-rootfsconfig` and `rootfs_config`.
 
@@ -68,4 +68,21 @@ reuses the mocap display code. Related: `vivado/ip_repo/img_diff/README.md`, `TO
 - img_diff RTL + testbench: done (xsim, all tests pass).
 - Vivado img_diff project conversion + build: in progress (subagent).
 - Steps 3-4: in progress (subagent).
-- Steps 1-2: waiting for the img_diff XSA.
+- Step 0 done: PetaLinux re-imported the new mocap XSA (no PS-level config change); workspace pl.dtsi now has mocap IRQ type 4.
+- Steps 1-2 done: `make dtsi` (scripts/gen_pl_dtsi.sh) -> pl_mocap.dtsi / pl_diff.dtsi; camera-pipeline.dtsi split;
+  img-diff-overlay.dts; camera-fpga-files installs both bit.bin + dtbo + scripts. Full petalinux-build OK (2026-12-30);
+  mocap .dtbo differs from the previous one only in IRQ type 1 -> 4. Not yet tested on the board.
+
+## ISP stats in the img_diff design + mode cycling (2026-12-31)
+
+Datapath: `CSI-2 video_out -> isp_math_wrapper_0 -> img_diff -> VDMA` (separate block, reuses the ISP IP and
+IspStats). This supersedes "no IRQ" above for the design: img_diff still has none, the ISP has one.
+
+- ISP AXI-Lite 0xA0012000; frame-done IRQ on xlconcat In3 (SPI 92, LEVEL_HIGH: the one-attribute fix in
+  `ip_repo/isp/isp_math_wrapper.v`, since the BD property is read-only). PS configuration unchanged.
+- `img-diff-overlay.dts`: generic-uio ISP node.
+- `img-diff-drm`: alternates 2 s passthrough / 5 s diff by default (`--normal-secs`, `--diff-secs`; `--diff` /
+  `--no-diff` pin a mode). `--ae` meters RAW frames with the ISP in every mode (SW histogram fallback only for
+  `--no-diff` without the ISP). The app polls ISP STATUS; the IRQ is not used.
+- Status: done. Bitstream (WNS +0.432 ns), PetaLinux build + package OK; overlay / rootfs checked on the host.
+  Not yet deployed (`make deploy` needs sudo) or run on the board.

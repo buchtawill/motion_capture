@@ -33,6 +33,7 @@ clean:
 
 proj: clean
 	$(MAKE) -C ../ip_repo/img_diff/rdl rtl
+	$(MAKE) -C ../ip_repo/isp rtl
 	mkdir -p $(LOG_DIR)
 	$(call vivado_batch,proj,create_proj.tcl)
 
@@ -40,6 +41,7 @@ proj: clean
 # exist, but its mtime changing as Vivado writes into it never retriggers this.
 $(PROJ_DIR): | $(LOG_DIR)
 	$(MAKE) -C ../ip_repo/img_diff/rdl rtl
+	$(MAKE) -C ../ip_repo/isp rtl
 	$(call vivado_batch,proj,create_proj.tcl)
 
 # Always also writes the .bit.bin, so the two can never be out of step.
